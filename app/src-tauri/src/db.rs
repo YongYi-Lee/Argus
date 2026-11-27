@@ -153,6 +153,49 @@ impl Db {
         rows.map(|t| Ok(serde_json::from_str(&t?)?)).collect()
     }
 
+    /// 英雄統計用：這個人全部的對局，但每場只留畫面和戰犯分析要的欄位（完整資料一場約 100 KB，
+    /// 1000 場全部傳給前端太大）。`queues` 為空 = 全部模式。
+    pub fn compact_games(&self, puuid: &str, queues: &[i64]) -> Result<Vec<Value>> {
+        const GAME: &[&str] = &[
+            "platformId", "gameId", "queueId", "gameMode", "mapId", "gameDuration", "gameCreation", "gameModeMutators",
+            "endOfGameResult",
+        ];
+        const PLAYER: &[&str] = &[
+            "puuid", "participantId", "riotIdGameName", "riotIdTagline", "summonerName", "championId", "champLevel", "teamId",
+            "playerSubteamId", "teamPosition", "item0", "item1", "item2", "item3", "item4", "item5", "item6",
+            "playerAugment1", "playerAugment2", "playerAugment3", "playerAugment4", "playerAugment5", "playerAugment6",
+            "spell1Id", "spell2Id", "summoner1Id", "summoner2Id", "kills", "deaths", "assists", "totalDamageDealtToChampions",
+            "totalDamageTaken", "damageSelfMitigated", "goldEarned", "totalMinionsKilled", "neutralMinionsKilled", "visionScore",
+            "totalHeal", "totalHealsOnTeammates", "totalDamageShieldedOnTeammates", "damageDealtToTurrets",
+            "damageDealtToObjectives", "timeCCingOthers", "doubleKills", "tripleKills", "quadraKills", "pentaKills", "win",
+            "gameEndedInEarlySurrender", "gameEndedInSurrender", "teamEarlySurrendered", "subteamPlacement", "placement",
+        ];
+        const CHALLENGES: &[&str] = &[
+            "soloKills", "knockEnemyIntoTeamAndKill", "saveAllyFromDeath", "killsNearEnemyTurret", "killsUnderOwnTurret",
+            "maxCsAdvantageOnLaneOpponent",
+        ];
+        let pick = |v: &Value, keys: &[&str]| -> serde_json::Map<String, Value> {
+            keys.iter().filter_map(|k| Some(((*k).to_owned(), v.get(*k)?.clone()))).collect()
+        };
+        let mut out = Vec::new();
+        for info in self.list_games(puuid, queues, 0, i64::MAX)? {
+            let mut g = pick(&info, GAME);
+            let ps: Vec<Value> = info["participants"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    let mut o = pick(p, PLAYER);
+                    o.insert("challenges".into(), Value::Object(pick(&p["challenges"], CHALLENGES)));
+                    Value::Object(o)
+                })
+                .collect();
+            g.insert("participants".into(), Value::Array(ps));
+            out.push(Value::Object(g));
+        }
+        Ok(out)
+    }
+
     /// 這個人各模式的場數，第二欄是那個模式的 gameMode（沒有中文名稱時拿來猜）。
     pub fn queue_counts(&self, puuid: &str) -> Result<Vec<(i64, String, i64)>> {
         let mut q = self.conn.prepare(
@@ -324,6 +367,23 @@ mod tests {
         let mut counts = db.queue_counts("me").unwrap();
         counts.sort();
         assert_eq!(counts, vec![(420, String::new(), 1), (2400, String::new(), 2)]);
+    }
+
+    #[test]
+    fn compact_games_keep_needed_fields_only() {
+        let mut db = Db::in_memory().unwrap();
+        let mut g = game(1, 2400, &["me"]);
+        g["participants"][0]["missions"] = json!({"big": "blob"});
+        g["participants"][0]["challenges"]["abilityUses"] = json!(500);
+        db.save_games(&[g, game(2, 420, &["me"])]).unwrap();
+        let rows = db.compact_games("me", &[2400]).unwrap();
+        assert_eq!(rows.len(), 1);
+        let p = &rows[0]["participants"][0];
+        assert_eq!(rows[0]["gameId"], 1);
+        assert_eq!(p["puuid"], "me");
+        assert!(p.get("missions").is_none());
+        assert_eq!(p["challenges"]["knockEnemyIntoTeamAndKill"], 1);
+        assert!(p["challenges"].get("abilityUses").is_none());
     }
 
     #[test]

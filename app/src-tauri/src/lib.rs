@@ -176,6 +176,11 @@ fn baseline_rows(state: State<'_, AppState>) -> CmdResult<Vec<Value>> {
     state.db.lock().unwrap().baseline_rows().map_err(err)
 }
 
+#[tauri::command]
+fn compact_games(state: State<'_, AppState>, puuid: String, queues: Vec<i64>) -> CmdResult<Vec<Value>> {
+    state.db.lock().unwrap().compact_games(&puuid, &queues).map_err(err)
+}
+
 #[derive(Serialize)]
 struct QueueCount {
     queue_id: i64,
@@ -316,6 +321,7 @@ pub fn run() {
             import_history,
             list_games,
             queue_counts,
+            compact_games,
             baseline_rows,
             encounters,
             static_data,

@@ -6,6 +6,7 @@ import type { StaticData } from "../lib/static";
 import { MatchCard, type OpenPlayer } from "./MatchCard";
 import type { Baseline } from "../lib/blame";
 import { getBaselines, invalidateBaselines } from "../lib/baselineStore";
+import { ChampionStats } from "./ChampionStats";
 
 const PAGE = 30;
 
@@ -37,6 +38,7 @@ export function PlayerView({ player, isMe, s, connected, onOpen }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bases, setBases] = useState<Map<number, Baseline> | undefined>();
+  const [view, setView] = useState<"matches" | "champions">("matches");
 
   useEffect(() => {
     getBaselines(s).then(setBases).catch((e) => setError(`戰犯分析的基準資料載入失敗：${e}`));
@@ -128,15 +130,32 @@ export function PlayerView({ player, isMe, s, connected, onOpen }: {
       {error && <p className="error">{error}</p>}
       {total === 0 && !busy && <p className="sub">本機還沒有這個人的對局，按「從 SGP 更新」抓最近 1000 場。</p>}
 
-      <div className="matches">
-        {matches.map((m) => (
-          <MatchCard key={m.matchId} m={m} s={s} me={player.puuid} onOpen={onOpen} bases={bases} />
-        ))}
-      </div>
-      {!done && matches.length > 0 && (
-        <button className="more-btn" onClick={() => load(false)}>
-          載入更多
-        </button>
+      {total > 0 && (
+        <div className="seg">
+          <button className={view === "matches" ? "on" : ""} onClick={() => setView("matches")}>
+            戰績
+          </button>
+          <button className={view === "champions" ? "on" : ""} onClick={() => setView("champions")}>
+            英雄統計
+          </button>
+        </div>
+      )}
+
+      {view === "champions" ? (
+        bases && <ChampionStats puuid={player.puuid} queues={queues} s={s} bases={bases} />
+      ) : (
+        <>
+          <div className="matches">
+            {matches.map((m) => (
+              <MatchCard key={m.matchId} m={m} s={s} me={player.puuid} onOpen={onOpen} bases={bases} />
+            ))}
+          </div>
+          {!done && matches.length > 0 && (
+            <button className="more-btn" onClick={() => load(false)}>
+              載入更多
+            </button>
+          )}
+        </>
       )}
     </section>
   );

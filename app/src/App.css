@@ -547,6 +547,137 @@ button.danger {
   border-radius: 2px;
 }
 
+.seg {
+  display: inline-flex;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.seg button {
+  background: var(--panel);
+  border: none;
+  border-radius: 0;
+  color: var(--sub);
+  padding: 6px 16px;
+}
+
+.seg button.on {
+  background: var(--accent);
+  color: #fff;
+}
+
+.champ-stats {
+  margin-top: 12px;
+}
+
+.stat-row {
+  gap: 28px;
+  margin-bottom: 12px;
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+}
+
+.stat b {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.champ-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--panel);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.champ-table th,
+.champ-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.champ-table th {
+  color: var(--sub);
+  font-weight: 500;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.champ-table th.sorted {
+  color: var(--text);
+}
+
+.champ-table th.sorted::after {
+  content: " ▼";
+  font-size: 10px;
+}
+
+.champ-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.champ-table .sub {
+  font-size: 11px;
+}
+
+.champ-table tbody tr {
+  cursor: pointer;
+}
+
+.champ-table tbody tr:hover,
+.champ-table tr.open {
+  background: #ffffff0a;
+}
+
+.champ-table tr.detail-row {
+  cursor: default;
+  background: #0003;
+}
+
+.champ-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  padding: 6px 0;
+}
+
+.count-list h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--sub);
+  font-weight: 500;
+}
+
+.count-row {
+  display: grid;
+  grid-template-columns: auto 1fr 52px 44px 44px;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.count-row > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.small-note {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  margin: 0;
+}
+
 .more-btn {
   display: block;
   margin: 16px auto;
