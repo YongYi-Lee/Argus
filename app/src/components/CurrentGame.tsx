@@ -1,0 +1,125 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { myParty, toCurrentGame, type CurrentGame as Game, type RosterPlayer } from "../lib/premade";
+import { summarize, summaryText, type Encounter } from "../lib/encounters";
+import { ago, queueName } from "../lib/format";
+import { champName } from "../lib/static";
+import type { StaticData } from "../lib/static";
+import type { Summoner } from "../api";
+import { Champ } from "./Icons";
+
+/** 有雙方名單的階段（選角、載入、遊戲中、結算前）。 */
+const IN_GAME = new Set(["ChampSelect", "GameStart", "InProgress", "Reconnect", "WaitingForStats", "PreEndOfGame"]);
+const GROUP_COLOR: Record<string, string> = { 雙排: "#d97706", 三排: "#9333ea", 四排: "#dc2626", 五排: "#be123c", 未知: "#4b5563" };
+
+export function CurrentGame({ s, me, onOpen }: { s: StaticData; me?: string; onOpen: (p: Summoner) => void }) {
+  const [phase, setPhase] = useState("");
+  const [game, setGame] = useState<Game | null>(null);
+  const [names, setNames] = useState<Record<string, Summoner>>({});
+  const asked = useRef(new Set<string>());
+
+  useEffect(() => {
+    invoke<string>("gameflow_phase").then(setPhase).catch(() => {});
+    const off = listen<{ phase: string }>("gameflow", (e) => setPhase(e.payload.phase));
+    return () => void off.then((f) => f());
+  }, []);
+
+  // 對局中每 3 秒更新名單（選角時英雄會變）
+  useEffect(() => {
+    if (!IN_GAME.has(phase)) {
+      setGame(null);
+      return;
+    }
+    const tick = () =>
+      invoke<Record<string, unknown> | null>("current_game")
+        .then((g) => setGame(g ? toCurrentGame(g) : null))
+        .catch(() => {});
+    tick();
+    const id = setInterval(tick, 3000);
+    return () => clearInterval(id);
+  }, [phase]);
+
+  // 名單裡沒名字的人（隱藏名稱）用 PUUID 補查一次
+  useEffect(() => {
+    for (const p of game?.teams.flatMap((t) => t.groups.flatMap((g) => g.players)) ?? []) {
+      if (!p.puuid || asked.current.has(p.puuid)) continue;
+      asked.current.add(p.puuid);
+      invoke<Summoner>("summoner_by_puuid", { puuid: p.puuid })
+        .then((x) => setNames((n) => ({ ...n, [p.puuid]: x })))
+        .catch(() => {});
+    }
+  }, [game]);
+
+  // 最近遇過：名單裡每個人（排除我和跟我一起排的人）以前跟我同場的對局；名單有新的人才重查
+  const [met, setMet] = useState<Record<string, Encounter[]>>({});
+  const party = game && me ? myParty(game, me) : [];
+  const others = (game?.teams.flatMap((t) => t.groups.flatMap((g) => g.players.map((p) => p.puuid))) ?? [])
+    .filter((p) => p && p !== me && !party.includes(p))
+    .sort()
+    .join(",");
+  useEffect(() => {
+    if (!me || !others) return;
+    invoke<Record<string, Encounter[]>>("encounters", { me, others: others.split(",") }).then(setMet).catch(() => {});
+  }, [me, others]);
+
+  if (!game || game.teams.length === 0) return null;
+
+  const encounterLine = (p: RosterPlayer) => {
+    if (party.includes(p.puuid)) return <div className="met sub">跟你一起排</div>;
+    const sum = summarize(met[p.puuid] ?? [], game.gameId);
+    if (!sum) return null;
+    const detail = sum.games
+      .slice(0, 20)
+      .map((e) => `${ago(e.creation)}　${queueName(e.queueId, e.gameMode)}　${e.ally ? "隊友" : "對手"}　${e.myWin ? "我贏" : "我輸"}　他用 ${champName(s, e.theirChampion)} ${e.theirKda.join("/")}`)
+      .join("\n");
+    return (
+      <div className="met" title={detail}>
+        {summaryText(sum)}　<span className="sub">上次 {ago(sum.last)}</span>
+      </div>
+    );
+  };
+
+  const who = (p: RosterPlayer): Summoner => names[p.puuid] ?? { puuid: p.puuid, gameName: p.name, tagLine: "" };
+  const premades = game.teams.flatMap((t) => t.groups).filter((g) => g.known && g.size > 1).length;
+
+  return (
+    <section className="current-game">
+      <div className="row between">
+        <h3>這場對局</h3>
+        <span className="sub">{premades ? `有 ${premades} 組組隊` : "沒有看到組隊"}</span>
+      </div>
+      <div className="cg-teams">
+        {game.teams.map((t) => (
+          <div key={t.side} className="cg-team">
+            <div className="sub">{t.side === "teamOne" ? "藍方" : "紅方"}</div>
+            {t.groups.map((g, i) => (
+              <div key={i} className={g.size > 1 || !g.known ? "cg-group party" : "cg-group"} style={{ borderColor: g.size > 1 ? GROUP_COLOR[g.label] : undefined }}>
+                {(g.size > 1 || !g.known) && (
+                  <span className="cg-label" style={{ background: GROUP_COLOR[g.label] ?? "#4b5563" }} title={g.known ? "同一個組隊編號" : "客戶端沒有給這個人的組隊編號"}>
+                    {g.label}
+                  </span>
+                )}
+                {g.players.map((p) => {
+                  const w = who(p);
+                  return (
+                    <div key={p.puuid || p.name} className="cg-player">
+                      <Champ s={s} id={p.championId} size={26} />
+                      <div>
+                        <button className={p.puuid === me ? "link me-name" : "link"} onClick={() => w.puuid && onOpen(w)} disabled={!w.puuid}>
+                          {w.gameName || "（隱藏）"}
+                          {w.tagLine && <span className="sub">#{w.tagLine}</span>}
+                        </button>
+                        {p.puuid !== me && encounterLine(p)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
