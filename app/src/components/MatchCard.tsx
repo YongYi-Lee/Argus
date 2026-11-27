@@ -6,6 +6,7 @@ import { ago, mapName, mmss, pct, queueName, short } from "../lib/format";
 import type { StaticData } from "../lib/static";
 import { Augment, Champ, Item, Perk, Spell } from "./Icons";
 import { blame, type Baseline, type BlameResult } from "../lib/blame";
+import { MatchAnalysis } from "./MatchAnalysis";
 
 const BLAME_COLOR: Record<string, string> = { 戰犯: "#dc2626", 躺贏: "#6b7280", MVP: "#d97706", 盡力了: "#2563eb" };
 
@@ -260,7 +261,11 @@ export function MatchCard({ m, s, me, onOpen, bases }: {
           {open ? "▲" : "▼"}
         </button>
       </div>
-      {open && <Details m={m} s={s} me={me} onOpen={onOpen} scores={scores} />}
+      {open && (
+        <MatchAnalysis m={m} s={s} me={me} timeline={timeline} setTimeline={setTimeline}>
+          <Details m={m} s={s} me={me} onOpen={onOpen} scores={scores} />
+        </MatchAnalysis>
+      )}
     </article>
   );
 }
