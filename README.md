@@ -1,39 +1,46 @@
-# lol-stats — 個人用 LoL 戰績工具
+# lol-stats — LoL 戰績工具（台服）
 
-本機 Streamlit 網頁（http://localhost:8502），資料來自 Riot 官方 API，台服 TW2。
+Windows 桌面程式。開著 LoL 客戶端就能用，**不需要 Riot API 金鑰**，自動用你目前登入的帳號。
 
-| 頁面 | 功能 |
+| 功能 | 說明 |
 |---|---|
-| 戰績查詢 | Riot ID 查牌位、最近對局（可篩大亂鬥 / 單雙排…） |
-| 單場分析 | 雙方數據、傷害、經濟差曲線、個人經濟、出裝順序、龍 / 塔事件 |
-| 即時對局 | 遊戲中（載入畫面後）查 10 人牌位、最近 10 場 |
-| 我的英雄統計 | 對局同步到本機，算各英雄勝率、成裝勝率、符文頁、召喚師技能 |
-| 客戶端符文 | 選角時讀你選的英雄，把你自己勝率最高的符文頁寫進客戶端 |
+| 戰績 | 匯入最近 1000 場（所有模式，含大亂鬥、競技場），打完一場自動更新；本機會一直累積 |
+| 單場分析 | 雙方數據、標籤、戰犯分析、經濟差曲線、出裝順序、龍塔事件 |
+| 英雄統計 | 各英雄勝率與表現 |
+| 自動接受 | 排到對戰自動按接受；關掉視窗會縮到系統匣，照樣運作 |
+| 這場對局 | 選角和遊戲中標出雙方的雙排到五排，以及「最近遇過」的人（上一把、今天） |
+| 雙排／最近遇過 | 常一起打的隊友、遇過的人和對他們的勝率 |
+| 查玩家 | 用「名字#標籤」查別人的戰績 |
 
-## 第一次使用
+## 安裝
 
-1. 到 https://developer.riotgames.com 用 Riot 帳號登入，複製 **Development API Key**（RGAPI-…）
-2. 雙擊 `run.bat`，瀏覽器會打開
-3. 左邊「設定」貼 key、填預設 Riot ID（例如 `名字#TW2`）→ 儲存
+1. 到 [Releases](../../releases) 下載最新版的 `lol-stats_x.y.z_x64-setup.exe`，執行安裝。
+2. Windows 可能跳出「Windows 已保護您的電腦」：這是因為程式沒有付費簽章。按「其他資訊」→「仍要執行」。
+3. 先開 LoL 客戶端並登入，再開 lol-stats，按「從 SGP 更新」匯入戰績。
 
-開發用 key **每 24 小時失效**，過期時頁面會提示，回去重新產生再貼一次。
-想免每天換：在 developer portal 用 Register Product 申請 Personal API Key（自用、不需審核大流量）。
+資料存在 `%APPDATA%\io.github.lolstats.app\`，只在你自己的電腦上。
 
-## 桌面 app
+## 限制
 
-雙擊 `setup_desktop.bat` 一次（裝 pywebview、建立桌面與開始功能表的「LoL 戰績」捷徑）。
-之後點捷徑就開獨立視窗，打叉即結束，不用 `run.bat` / `stop.bat`。啟動失敗會在視窗裡顯示 `data/desktop.log`。
+- 目前只支援台服。
+- 所有功能都要開著客戶端；只看已匯入的戰績可以不開。
+- 戰績透過客戶端的非官方介面（SGP）讀取，Riot 改版可能失效。程式不改遊戲檔案、不注入程式。
 
-## 額度
+## 開發
 
-個人 / 開發 key：每秒 20 次、每 2 分鐘 100 次。程式內建限流，超過會自動等待。
-對局抓過一次就存在 `data/lol.db`，之後不再耗額度。
+需要 Node.js 和 Rust。
 
-## 檔案
+```powershell
+cd app
+npm install
+npm run tauri dev     # 開發模式
+npm run tauri build   # 打包安裝檔，輸出在 app\src-tauri\target\release\bundle\
+```
 
-- `.env`：API key 與設定（不要分享）
-- `data/`：對局快取、Data Dragon 靜態資料
-- `stop.bat`：關掉背景執行的網頁
-- `setup_desktop.bat`、`tools/create_shortcut.ps1`、`assets/lolstats.ico`：桌面 app 捷徑；程式在 `src/lolstats/desktop.py`
+測試：`npx vitest run`（前端）、`cargo test`（在 `app\src-tauri`）。
 
-Riot Games 法律聲明：lol-stats isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties.
+## 授權與聲明
+
+標籤規則、隊伍統計移植自 [LeagueAkari](https://github.com/Hanxven/LeagueAkari)（MIT License），授權全文見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+lol-stats isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
