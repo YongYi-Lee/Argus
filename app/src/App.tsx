@@ -102,7 +102,7 @@ export default function App() {
   return (
     <div className="layout">
       <aside className="side">
-        <div className="brand">LoL 戰績</div>
+        <div className="brand">Argus</div>
         <nav>
           {PAGES.map((p) => (
             <button key={p.key} className={page === p.key ? "nav on" : "nav"} onClick={() => go(p.key)}>

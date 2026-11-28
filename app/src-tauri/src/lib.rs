@@ -309,7 +309,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "顯示", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "結束", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
-    let mut tray = TrayIconBuilder::with_id("main").tooltip("LoL 戰績").menu(&menu).show_menu_on_left_click(false);
+    let mut tray = TrayIconBuilder::with_id("main").tooltip("Argus").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
@@ -333,7 +333,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let db = Db::open(&dir.join("lolstats.db")).map_err(|e| e.to_string())?;
+            let db = Db::open(&dir.join("argus.db")).map_err(|e| e.to_string())?;
             let lol_dir = std::env::var("LOL_DIR").map(PathBuf::from).unwrap_or_else(|_| lcu::DEFAULT_LOL_DIR.into());
             let settings = automation::load_settings(&dir.join("settings.json"));
             let auto_accept = Arc::new(AtomicBool::new(settings.auto_accept));

@@ -1,7 +1,7 @@
 //! 不開視窗，直接用 app 的匯入流程從 SGP 抓自己的戰績，印出驗收數字。
 //! 用法：cargo run --example sgp_import -- <資料庫路徑>
 
-use lolstats_lib::{db::Db, import, lcu::{DEFAULT_LOL_DIR, Lcu}, sgp::Sgp};
+use argus_lib::{db::Db, import, lcu::{DEFAULT_LOL_DIR, Lcu}, sgp::Sgp};
 use serde_json::Value;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -29,7 +29,7 @@ async fn main() -> anyhow::Result<()> {
         pct(c.mayhem_with_challenges), pct(c.mayhem_with_ally_heal));
     println!("各模式：{:?}", c.by_queue);
     let first = sgp.summary(&lcu, &puuid, 0, 1).await?;
-    let id = lolstats_lib::db::match_id(&first[0])?;
+    let id = argus_lib::db::match_id(&first[0])?;
     let t = sgp.timeline(&lcu, &id).await?;
     let frames = t.get("frames").and_then(Value::as_array).map_or(0, Vec::len);
     println!("時間軸 {id}：{frames} 個 frame，第一個有 {} 個事件", t["frames"][0]["events"].as_array().map_or(0, Vec::len));

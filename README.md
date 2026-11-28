@@ -1,6 +1,8 @@
-# lol-stats — LoL 戰績工具（台服）
+# Argus — LoL 台服戰績工具
 
 Windows 桌面程式。開著 LoL 客戶端就能用，**不需要 Riot API 金鑰**，自動用你目前登入的帳號。
+
+名字取自希臘神話裡長著一百隻眼睛、永遠有眼睛醒著的巨人：選角就看穿對面誰雙排、誰上一把遇過。
 
 | 功能 | 說明 |
 |---|---|
@@ -14,11 +16,11 @@ Windows 桌面程式。開著 LoL 客戶端就能用，**不需要 Riot API 金�
 
 ## 安裝
 
-1. 到 [Releases](../../releases) 下載最新版的 `lol-stats_x.y.z_x64-setup.exe`，執行安裝。
+1. 到 [Releases](../../releases) 下載最新版的 `Argus_x.y.z_x64-setup.exe`，執行安裝。
 2. Windows 可能跳出「Windows 已保護您的電腦」：這是因為程式沒有付費簽章。按「其他資訊」→「仍要執行」。
-3. 先開 LoL 客戶端並登入，再開 lol-stats，按「從 SGP 更新」匯入戰績。
+3. 先開 LoL 客戶端並登入，再開 Argus，按「從 SGP 更新」匯入戰績。
 
-資料存在 `%APPDATA%\io.github.lolstats.app\`，只在你自己的電腦上。
+資料存在 `%APPDATA%\io.github.argus\`，只在你自己的電腦上。
 
 ## 限制
 
@@ -43,4 +45,4 @@ npm run tauri build   # 打包安裝檔，輸出在 app\src-tauri\target\release
 
 標籤規則、隊伍統計移植自 [LeagueAkari](https://github.com/Hanxven/LeagueAkari)（MIT License），授權全文見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-lol-stats isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
+Argus isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.

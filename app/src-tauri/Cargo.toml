@@ -1,13 +1,13 @@
 [package]
-name = "lolstats"
+name = "argus"
 version = "0.1.0"
-description = "LoL 戰績工具"
-authors = ["lol-stats"]
+description = "Argus：LoL 台服戰績、組隊偵測、戰犯分析"
+authors = ["YongYi-Lee"]
 edition = "2024"
 
 [lib]
 # The `_lib` suffix avoids a name clash between the lib and bin on Windows (cargo#8519).
-name = "lolstats_lib"
+name = "argus_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
