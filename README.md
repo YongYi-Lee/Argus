@@ -41,6 +41,13 @@ npm run tauri build   # 打包安裝檔，輸出在 app\src-tauri\target\release
 
 測試：`npx vitest run`（前端）、`cargo test`（在 `app\src-tauri`）。
 
+### 發新版
+
+App 內建自動更新（讀 Release 裡的 `latest.json`），安裝檔要用 updater 私鑰簽名。私鑰在 `%USERPROFILE%\.tauri\argus.key`，**不在 repo 裡，弄丟了已安裝的人就收不到更新**，務必備份。
+
+1. 把 `app\src-tauri\tauri.conf.json`、`app\src-tauri\Cargo.toml`、`app\package.json` 的版本號改成新版，commit、push。
+2. 執行 `.\scripts\release.ps1`（可加 `-Notes notes.md` 指定 release notes），會 build、簽名、產生 `latest.json` 並建 GitHub Release。
+
 ## 授權與聲明
 
 標籤規則、隊伍統計移植自 [LeagueAkari](https://github.com/Hanxven/LeagueAkari)（MIT License），授權全文見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -5,6 +5,7 @@ import { setClientNames, type ClientNames } from "./lib/format";
 import { loadStatic, type StaticData } from "./lib/static";
 import { PlayerView } from "./components/PlayerView";
 import { AutoAccept } from "./components/AutoAccept";
+import { Updater } from "./components/Updater";
 import { CurrentGame } from "./components/CurrentGame";
 import { People, usePeople } from "./components/People";
 import "./App.css";
@@ -113,6 +114,7 @@ export default function App() {
         <span className={status?.connected ? "dot on side-status" : "dot side-status"}>
           {status?.connected ? "已連線" : status ? "客戶端未開啟" : "檢查中…"}
         </span>
+        <Updater />
       </aside>
     <main>
       <header className="row between">

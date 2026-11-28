@@ -85,6 +85,18 @@ button.nav.on {
   font-size: 12px;
 }
 
+.updater {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.updater button.link {
+  color: var(--sub);
+}
+
 main {
   flex: 1;
   min-width: 0;
