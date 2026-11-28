@@ -18,8 +18,7 @@ if (-not (Test-Path $key)) { throw "找不到 updater 私鑰：$key" }
 if (git -C $root status --porcelain) { throw "還有沒 commit 的變更" }
 git -C $root fetch -q origin main
 if ((git -C $root rev-parse HEAD) -ne (git -C $root rev-parse origin/main)) { throw "本機 main 和 origin/main 不同步，先 push" }
-gh release view $tag -R $repo *> $null
-if ($LASTEXITCODE -eq 0) { throw "$tag 已經發過了，先改版本號" }
+if ((gh release list -R $repo --json tagName -q ".[].tagName") -contains $tag) { throw "$tag 已經發過了，先改版本號" }
 
 Write-Host "打包 $tag…"
 $env:TAURI_SIGNING_PRIVATE_KEY = $key
