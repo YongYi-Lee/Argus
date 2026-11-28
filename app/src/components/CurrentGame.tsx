@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { myParty, toCurrentGame, type CurrentGame as Game, type RosterPlayer } from "../lib/premade";
-import { summarize, summaryText, type Encounter } from "../lib/encounters";
+import { recency, summarize, summaryText, type Encounter } from "../lib/encounters";
 import { ago, queueName } from "../lib/format";
 import { champName } from "../lib/static";
 import type { StaticData } from "../lib/static";
@@ -58,10 +58,28 @@ export function CurrentGame({ s, me, onOpen }: { s: StaticData; me?: string; onO
     .filter((p) => p && p !== me && !party.includes(p))
     .sort()
     .join(",");
+  // 戰績匯入有新增對局（例如上一把晚一點才抓到）就重查
+  const [imported, setImported] = useState(0);
+  useEffect(() => {
+    const off = listen<{ done: boolean; added: number }>("import-progress", (e) => {
+      if (e.payload.done && e.payload.added > 0) setImported((n) => n + 1);
+    });
+    return () => void off.then((f) => f());
+  }, []);
   useEffect(() => {
     if (!me || !others) return;
     invoke<Record<string, Encounter[]>>("encounters", { me, others: others.split(",") }).then(setMet).catch(() => {});
-  }, [me, others]);
+  }, [me, others, imported]);
+
+  // 我的上一場（不含這場）開始時間，用來標「上一把」
+  const [myLast, setMyLast] = useState<number>();
+  const gameId = game?.gameId;
+  useEffect(() => {
+    if (!me || !gameId) return;
+    invoke<{ gameId: number; gameCreation: number }[]>("list_games", { puuid: me, queues: [], offset: 0, limit: 2 })
+      .then((gs) => setMyLast(gs.find((g) => g.gameId !== gameId)?.gameCreation))
+      .catch(() => {});
+  }, [me, gameId, imported]);
 
   if (!game || game.teams.length === 0) return null;
 
@@ -73,8 +91,10 @@ export function CurrentGame({ s, me, onOpen }: { s: StaticData; me?: string; onO
       .slice(0, 20)
       .map((e) => `${ago(e.creation)}　${queueName(e.queueId, e.gameMode)}　${e.ally ? "隊友" : "對手"}　${e.myWin ? "我贏" : "我輸"}　他用 ${champName(s, e.theirChampion)} ${e.theirKda.join("/")}`)
       .join("\n");
+    const tag = recency(sum, myLast);
     return (
       <div className="met" title={detail}>
+        {tag && <span className={tag === "上一把" ? "met-tag last" : "met-tag today"}>{tag}</span>}
         {summaryText(sum)}　<span className="sub">上次 {ago(sum.last)}</span>
       </div>
     );

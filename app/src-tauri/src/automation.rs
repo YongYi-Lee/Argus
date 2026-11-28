@@ -55,11 +55,33 @@ pub fn should_accept(enabled: bool, ready_check: &Value) -> bool {
         && ready_check.get("playerResponse").and_then(Value::as_str) == Some("None")
 }
 
-pub fn spawn(app: AppHandle, lol_dir: PathBuf, data_dir: PathBuf, enabled: Arc<AtomicBool>, current: Arc<std::sync::Mutex<String>>) {
+/// 這次的階段是不是剛打完一場。`played`：上次結束後有沒有進過遊戲（InProgress）。
+/// 進過遊戲之後，走到結算以外的階段（EndOfGame、大廳、客戶端關掉…）就算打完；
+/// 只在選角就離開（有人閃退）不算。
+pub fn game_finished(played: &mut bool, phase: &str) -> bool {
+    match phase {
+        "InProgress" | "Reconnect" => {
+            *played = true;
+            false
+        }
+        "WaitingForStats" | "PreEndOfGame" => false,
+        _ => std::mem::take(played),
+    }
+}
+
+pub fn spawn(
+    app: AppHandle,
+    lol_dir: PathBuf,
+    data_dir: PathBuf,
+    enabled: Arc<AtomicBool>,
+    current: Arc<std::sync::Mutex<String>>,
+    on_game_end: impl Fn() + Send + 'static,
+) {
     tauri::async_runtime::spawn(async move {
         let mut lcu: Option<Lcu> = None;
         let mut last_phase = String::new();
         let mut seen_at: Option<Instant> = None;
+        let mut played = false;
         loop {
             if lcu.is_none() {
                 lcu = Lcu::connect(&lol_dir).ok();
@@ -80,6 +102,10 @@ pub fn spawn(app: AppHandle, lol_dir: PathBuf, data_dir: PathBuf, enabled: Arc<A
                 last_phase = phase.clone();
                 if phase != "ReadyCheck" {
                     seen_at = None;
+                }
+                if game_finished(&mut played, &phase) {
+                    log(&data_dir, "對局結束，自動更新戰績");
+                    on_game_end();
                 }
             }
             if phase == "ReadyCheck" {
@@ -118,6 +144,20 @@ mod tests {
         assert!(!should_accept(true, &json!({"state": "InProgress", "playerResponse": "Accepted"})));
         assert!(!should_accept(true, &json!({"state": "InProgress", "playerResponse": "Declined"})));
         assert!(!should_accept(true, &json!({"state": "Invalid", "playerResponse": "None"})));
+    }
+
+    #[test]
+    fn game_finished_once_after_playing() {
+        let run = |phases: &[&str]| {
+            let mut played = false;
+            phases.iter().filter(|p| game_finished(&mut played, p)).count()
+        };
+        let full = ["Lobby", "Matchmaking", "ReadyCheck", "ChampSelect", "GameStart", "InProgress", "WaitingForStats", "PreEndOfGame", "EndOfGame", "Lobby"];
+        assert_eq!(run(&full), 1);
+        assert_eq!(run(&["ChampSelect", "Lobby"]), 0); // 選角有人閃退
+        assert_eq!(run(&["InProgress", "Reconnect", "InProgress", "EndOfGame"]), 1); // 斷線重連
+        assert_eq!(run(&["InProgress", ""]), 1); // 打完直接關客戶端
+        assert_eq!(run(&["InProgress", "EndOfGame", "Lobby", "InProgress", "EndOfGame"]), 2);
     }
 
     #[test]

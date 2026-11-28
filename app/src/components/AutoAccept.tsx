@@ -50,7 +50,7 @@ export function AutoAccept() {
     <div className="autobar">
       <span className={phase ? "dot on" : "dot"}>{PHASES[phase] ?? phase}</span>
       <label className="switch" title="排到對戰時自動按接受；關掉視窗縮到系統匣也照樣運作">
-        <input type="checkbox" checked={on} onChange={toggle} />
+        <input type="checkbox" role="switch" className="toggle" checked={on} onChange={toggle} />
         <span>自動接受</span>
       </label>
       {phase === "ReadyCheck" && (

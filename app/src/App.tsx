@@ -6,7 +6,16 @@ import { loadStatic, type StaticData } from "./lib/static";
 import { PlayerView } from "./components/PlayerView";
 import { AutoAccept } from "./components/AutoAccept";
 import { CurrentGame } from "./components/CurrentGame";
+import { People, usePeople } from "./components/People";
 import "./App.css";
+
+type Page = "matches" | "champions" | "duo" | "met";
+const PAGES: { key: Page; label: string }[] = [
+  { key: "matches", label: "戰績" },
+  { key: "champions", label: "英雄統計" },
+  { key: "duo", label: "雙排" },
+  { key: "met", label: "最近遇過" },
+];
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
@@ -54,9 +63,20 @@ export default function App() {
     setActive((a) => a ?? me.puuid);
   }, [me]);
 
+  const [page, setPage] = useState<Page>("matches");
+  // 開過的頁面就留著不卸載，切回來不用重載、捲動位置也還在
+  const [visited, setVisited] = useState<Set<Page>>(() => new Set(["matches"]));
+  const go = (p: Page) => {
+    setPage(p);
+    setVisited((v) => (v.has(p) ? v : new Set(v).add(p)));
+  };
+
+  const people = usePeople(me?.puuid, visited.has("duo") || visited.has("met"));
+
   const open = (p: Summoner) => {
     setTabs((t) => (t.some((x) => x.puuid === p.puuid) ? t : [...t, { puuid: p.puuid, gameName: p.gameName, tagLine: p.tagLine }]));
     setActive(p.puuid);
+    if (page !== "matches" && page !== "champions") go("matches");
     window.scrollTo({ top: 0 });
   };
 
@@ -77,55 +97,84 @@ export default function App() {
   };
 
   const current = tabs.find((t) => t.puuid === active);
+  const playerPage = page === "matches" || page === "champions";
 
   return (
+    <div className="layout">
+      <aside className="side">
+        <div className="brand">LoL 戰績</div>
+        <nav>
+          {PAGES.map((p) => (
+            <button key={p.key} className={page === p.key ? "nav on" : "nav"} onClick={() => go(p.key)}>
+              {p.label}
+            </button>
+          ))}
+        </nav>
+        <span className={status?.connected ? "dot on side-status" : "dot side-status"}>
+          {status?.connected ? "已連線" : status ? "客戶端未開啟" : "檢查中…"}
+        </span>
+      </aside>
     <main>
       <header className="row between">
-        <h1>LoL 戰績</h1>
+        <h1>{PAGES.find((p) => p.key === page)?.label}</h1>
         <form className="row search" onSubmit={lookup}>
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="查玩家：名字#標籤" />
           <button type="submit" disabled={!status?.connected || !query.includes("#")}>
             查詢
           </button>
-          <span className={status?.connected ? "dot on" : "dot"}>
-            {status?.connected ? "已連線" : status ? "客戶端未開啟" : "檢查中…"}
-          </span>
         </form>
       </header>
       <AutoAccept />
       {s && <CurrentGame s={s} me={me?.puuid} onOpen={open} />}
       {lookupError && <p className="error">{lookupError}</p>}
       {staticError && <p className="error">圖示資料載入失敗：{staticError}</p>}
+      {!s && !staticError && <p className="sub">載入圖示資料中…</p>}
 
-      {tabs.length > 0 && (
-        <nav className="tabs">
-          {tabs.map((t) => (
-            <span key={t.puuid} className={t.puuid === active ? "tab active" : "tab"}>
-              <button className="link" onClick={() => setActive(t.puuid)}>
-                {t.puuid === me?.puuid && <b className="me">我</b>} {t.gameName}
-              </button>
-              {t.puuid !== me?.puuid && (
-                <button className="link x" onClick={() => close(t.puuid)} aria-label="關閉">
-                  ×
+      <div hidden={!playerPage}>
+        {tabs.length > 0 && (
+          <nav className="tabs">
+            {tabs.map((t) => (
+              <span key={t.puuid} className={t.puuid === active ? "tab active" : "tab"}>
+                <button className="link" onClick={() => setActive(t.puuid)}>
+                  {t.puuid === me?.puuid && <b className="me">我</b>} {t.gameName}
                 </button>
-              )}
-            </span>
+                {t.puuid !== me?.puuid && (
+                  <button className="link x" onClick={() => close(t.puuid)} aria-label="關閉">
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+          </nav>
+        )}
+        {!current && status && !status.connected && <p className="sub">{status.error}　開啟英雄聯盟客戶端後會自動連線。</p>}
+        {/* 每個分頁各自留著，切換分頁不會重載已經載入的戰績 */}
+        {s &&
+          namesReady &&
+          tabs.map((t) => (
+            <div key={t.puuid} hidden={t.puuid !== active}>
+              <PlayerView
+                player={t}
+                isMe={t.puuid === me?.puuid}
+                s={s}
+                connected={Boolean(status?.connected)}
+                onOpen={open}
+                view={page === "champions" ? "champions" : "matches"}
+              />
+            </div>
           ))}
-        </nav>
-      )}
+      </div>
 
-      {!current && status && !status.connected && <p className="sub">{status.error}　開啟英雄聯盟客戶端後會自動連線。</p>}
-      {current && s && namesReady && (
-        <PlayerView
-          key={`${current.puuid}-${status?.connected ? 1 : 0}`}
-          player={current}
-          isMe={current.puuid === me?.puuid}
-          s={s}
-          connected={Boolean(status?.connected)}
-          onOpen={open}
-        />
-      )}
-      {current && !s && !staticError && <p className="sub">載入圖示資料中…</p>}
+      {s &&
+        (["duo", "met"] as const).map(
+          (m) =>
+            visited.has(m) && (
+              <div key={m} hidden={page !== m}>
+                <People mode={m} me={me?.puuid} s={s} onOpen={open} all={people.all} error={people.error} />
+              </div>
+            ),
+        )}
     </main>
+    </div>
   );
 }

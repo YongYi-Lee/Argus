@@ -36,6 +36,16 @@ export function summarize(list: Encounter[], currentGameId?: number): EncounterS
   };
 }
 
+/**
+ * 短期內遇過的標記：最近一次同場就是我的上一場 →「上一把」；同一天 →「今天」；其他 null。
+ * `myLastCreation`：我上一場（不含這場）的開始時間。
+ */
+export function recency(s: EncounterSummary, myLastCreation?: number, now = Date.now()): "上一把" | "今天" | null {
+  if (myLastCreation && s.last >= myLastCreation) return "上一把";
+  if (new Date(s.last).toDateString() === new Date(now).toDateString()) return "今天";
+  return null;
+}
+
 export function summaryText(s: EncounterSummary) {
   const parts = [];
   if (s.ally) parts.push(`隊友 ${s.ally} 次（贏 ${s.allyWins}）`);

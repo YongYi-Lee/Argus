@@ -35,6 +35,25 @@ pub struct Encounter {
     pub their_kda: [i64; 3],
 }
 
+/// 「雙排」「最近遇過」頁：一個人在我本機戰績裡跟我同場的總計。
+#[derive(Serialize, Debug, PartialEq, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    pub puuid: String,
+    /// 最近一次同場時的名字
+    pub game_name: String,
+    pub tag_line: String,
+    pub ally: i64,
+    pub ally_wins: i64,
+    pub enemy: i64,
+    /// 當對手時我贏的場數
+    pub enemy_wins: i64,
+    pub last: i64,
+    pub last_ally: bool,
+    /// 最近一次同場他用的英雄
+    pub last_champion: i64,
+}
+
 /// `{platformId}_{gameId}`，跟 match-v5 的 matchId 一樣。
 pub fn match_id(info: &Value) -> Result<String> {
     let platform = info.get("platformId").and_then(Value::as_str).filter(|s| !s.is_empty());
@@ -205,6 +224,101 @@ impl Db {
         )?;
         let rows = q.query_map([puuid], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get(2)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 這個人在本機的（場數, 勝場），`queues` 為空 = 全部模式。不用把對局傳到前端就能算整體勝率。
+    pub fn record(&self, puuid: &str, queues: &[i64]) -> Result<(i64, i64)> {
+        let filter = if queues.is_empty() {
+            String::new()
+        } else {
+            format!(" AND g.queue_id IN ({})", queues.iter().map(i64::to_string).collect::<Vec<_>>().join(","))
+        };
+        let sql = format!(
+            "SELECT COUNT(*), COALESCE(SUM(json_extract(j.value, '$.win')), 0)
+             FROM player_games p JOIN games g USING(match_id), json_each(g.info, '$.participants') j
+             WHERE p.puuid = ?1 AND json_extract(j.value, '$.puuid') = ?1{filter}"
+        );
+        Ok(self.conn.query_row(&sql, [puuid], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    }
+
+    /// 我本機戰績裡每個跟我同場過的人（不含我），只留同場至少 `min_games` 場的，最近同場的在前。
+    pub fn people(&self, me: &str, min_games: i64) -> Result<Vec<Person>> {
+        let mut q = self.conn.prepare(
+            "SELECT g.match_id, g.game_creation, json_extract(g.info, '$.gameMode'),
+                    json_extract(j.value, '$.puuid'), json_extract(j.value, '$.teamId'),
+                    json_extract(j.value, '$.playerSubteamId'), json_extract(j.value, '$.win'),
+                    COALESCE(json_extract(j.value, '$.riotIdGameName'), json_extract(j.value, '$.summonerName')),
+                    json_extract(j.value, '$.riotIdTagline'), json_extract(j.value, '$.championId')
+             FROM player_games p JOIN games g USING(match_id), json_each(g.info, '$.participants') j
+             WHERE p.puuid = ?1 ORDER BY g.game_creation DESC, g.match_id",
+        )?;
+        struct Row {
+            match_id: String,
+            creation: i64,
+            puuid: String,
+            team: Option<i64>,
+            win: bool,
+            name: String,
+            tag: String,
+            champion: i64,
+        }
+        let rows = q.query_map([me], |r| {
+            let arena = r.get::<_, Option<String>>(2)?.as_deref() == Some("CHERRY");
+            Ok(Row {
+                match_id: r.get(0)?,
+                creation: r.get(1)?,
+                puuid: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                // 競技場要看小隊，其他看陣營
+                team: if arena { r.get(5)? } else { r.get(4)? },
+                win: r.get::<_, Option<i64>>(6)?.unwrap_or(0) == 1,
+                name: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                tag: r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                champion: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+            })
+        })?;
+        let mut order: Vec<String> = Vec::new();
+        let mut map: std::collections::HashMap<String, Person> = std::collections::HashMap::new();
+        let mut flush = |game: &mut Vec<Row>| {
+            let Some(mine) = game.iter().find(|r| r.puuid == me) else { return game.clear() };
+            let (my_team, my_win) = (mine.team, mine.win);
+            for r in game.drain(..).filter(|r| !r.puuid.is_empty() && r.puuid != me) {
+                let ally = my_team.is_some() && r.team == my_team;
+                let p = map.entry(r.puuid.clone()).or_insert_with(|| {
+                    order.push(r.puuid.clone());
+                    // 新的在前，所以第一次看到就是最近一次
+                    Person {
+                        puuid: r.puuid.clone(),
+                        game_name: r.name.clone(),
+                        tag_line: r.tag.clone(),
+                        last: r.creation,
+                        last_ally: ally,
+                        last_champion: r.champion,
+                        ..Default::default()
+                    }
+                });
+                if ally {
+                    p.ally += 1;
+                    p.ally_wins += my_win as i64;
+                } else {
+                    p.enemy += 1;
+                    p.enemy_wins += my_win as i64;
+                }
+            }
+        };
+        let mut game: Vec<Row> = Vec::new();
+        for row in rows {
+            let row = row?;
+            if game.first().is_some_and(|g| g.match_id != row.match_id) {
+                flush(&mut game);
+            }
+            game.push(row);
+        }
+        flush(&mut game);
+        Ok(order
+            .into_iter()
+            .filter_map(|id| map.remove(&id))
+            .filter(|p| p.ally + p.enemy >= min_games)
+            .collect())
     }
 
     /// 「最近遇過」：`me` 跟 `other` 以前同場的對局，新的在前，最多 `limit` 場。
@@ -415,6 +529,60 @@ mod tests {
         db.save_games(&[g]).unwrap();
         assert!(db.encounters("me", "x", 10).unwrap()[0].ally);
         assert!(!db.encounters("me", "y", 10).unwrap()[0].ally);
+    }
+
+    #[test]
+    fn record_counts_wins_with_queue_filter() {
+        let mut db = Db::in_memory().unwrap();
+        let mut g1 = game(1, 2400, &["me", "a"]);
+        g1["participants"][0]["win"] = json!(true);
+        let mut g2 = game(2, 420, &["me"]);
+        g2["participants"][0]["win"] = json!(true);
+        db.save_games(&[g1, g2, game(3, 2400, &["me"])]).unwrap();
+        assert_eq!(db.record("me", &[]).unwrap(), (3, 2));
+        assert_eq!(db.record("me", &[2400]).unwrap(), (2, 1));
+        assert_eq!(db.record("a", &[]).unwrap(), (1, 0));
+        assert_eq!(db.record("nobody", &[]).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn people_split_ally_and_enemy_newest_name_first() {
+        let mut db = Db::in_memory().unwrap();
+        let mk = |id: u64, me_team: i64, x_team: i64, win: bool, name: &str| {
+            let mut g = game(id, 2400, &["me", "x", "y"]);
+            g["participants"][0]["teamId"] = json!(me_team);
+            g["participants"][0]["win"] = json!(win);
+            g["participants"][1]["teamId"] = json!(x_team);
+            g["participants"][1]["riotIdGameName"] = json!(name);
+            g["participants"][1]["championId"] = json!(id);
+            g["participants"][2]["teamId"] = json!(200);
+            g
+        };
+        db.save_games(&[mk(1, 100, 100, true, "舊名"), mk(2, 100, 200, true, "舊名"), mk(3, 100, 100, false, "新名")]).unwrap();
+        db.save_games(&[game(4, 2400, &["x", "z"])]).unwrap(); // 沒有我的對局不算
+        let ps = db.people("me", 1).unwrap();
+        let x = ps.iter().find(|p| p.puuid == "x").unwrap();
+        assert_eq!((x.ally, x.ally_wins, x.enemy, x.enemy_wins), (2, 1, 1, 1));
+        assert_eq!((x.game_name.as_str(), x.last, x.last_ally, x.last_champion), ("新名", 3, true, 3));
+        let y = ps.iter().find(|p| p.puuid == "y").unwrap();
+        assert_eq!((y.ally, y.enemy), (0, 3));
+        assert!(ps.iter().all(|p| p.puuid != "me" && p.puuid != "z"));
+        assert_eq!(db.people("me", 4).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn people_in_arena_use_subteams() {
+        let mut db = Db::in_memory().unwrap();
+        let mut g = game(1, 1750, &["me", "x", "y"]);
+        g["gameMode"] = json!("CHERRY");
+        for (i, sub) in [1, 1, 2].iter().enumerate() {
+            g["participants"][i]["teamId"] = json!(100);
+            g["participants"][i]["playerSubteamId"] = json!(sub);
+        }
+        db.save_games(&[g]).unwrap();
+        let ps = db.people("me", 1).unwrap();
+        assert_eq!(ps.iter().find(|p| p.puuid == "x").unwrap().ally, 1);
+        assert_eq!(ps.iter().find(|p| p.puuid == "y").unwrap().enemy, 1);
     }
 
     #[test]

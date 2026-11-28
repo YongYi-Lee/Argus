@@ -24,10 +24,107 @@ body {
   background: var(--bg);
 }
 
+[hidden] {
+  display: none !important;
+}
+
+.layout {
+  display: flex;
+  min-height: 100vh;
+}
+
+.side {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  box-sizing: border-box;
+  width: 150px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 10px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.brand {
+  font-weight: 700;
+  font-size: 16px;
+  padding: 0 8px;
+}
+
+.side nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+button.nav {
+  background: none;
+  border: none;
+  text-align: left;
+  color: var(--sub);
+  padding: 8px 10px;
+}
+
+button.nav:hover {
+  background: #ffffff0a;
+  color: var(--text);
+}
+
+button.nav.on {
+  background: var(--win-bg);
+  color: var(--text);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.side-status {
+  margin-top: auto;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
 main {
+  flex: 1;
+  min-width: 0;
   max-width: 1180px;
   margin: 0 auto;
   padding: 20px 16px 48px;
+}
+
+.people {
+  margin-top: 18px;
+}
+
+.people p {
+  margin: 4px 0 12px;
+}
+
+.people-table tbody td {
+  vertical-align: middle;
+}
+
+.people-history {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.ph-row {
+  display: grid;
+  grid-template-columns: 80px 140px 40px 40px 50px 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 2px 0;
+  border-bottom: 1px solid #ffffff0a;
+}
+
+.end-note {
+  text-align: center;
+  margin: 16px 0;
 }
 
 h1 {
@@ -152,6 +249,45 @@ button.link:hover {
   cursor: pointer;
 }
 
+/* iOS 風格開關 */
+.switch input.toggle {
+  appearance: none;
+  position: relative;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  border-radius: 11px;
+  background: #4b5563;
+  transition: background 0.2s;
+  flex-shrink: 0;
+}
+
+.switch input.toggle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  transition: transform 0.2s;
+}
+
+.switch input.toggle:checked {
+  background: #0a84ff;
+}
+
+.switch input.toggle:checked::after {
+  transform: translateX(18px);
+}
+
+.switch input.toggle:focus-visible {
+  outline: 2px solid #0a84ff;
+  outline-offset: 2px;
+}
+
 button.danger {
   background: #b91c1c;
   border-color: #b91c1c;
@@ -218,6 +354,23 @@ button.danger {
   font-size: 12px;
   color: #fcd34d;
   cursor: help;
+}
+
+.met-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.met-tag.last {
+  background: #dc2626;
+}
+
+.met-tag.today {
+  background: #2563eb;
 }
 
 .met.sub {

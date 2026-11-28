@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { summarize, summaryText, type Encounter } from "./encounters";
+import { recency, summarize, summaryText, type Encounter } from "./encounters";
 
 const e = (id: number, ally: boolean, myWin: boolean, creation = id): Encounter => ({
   matchId: `TW2_${id}`, creation, queueId: 2400, gameMode: "KIWI", ally, myWin, myChampion: 1, theirChampion: 2, theirKda: [1, 2, 3],
@@ -20,5 +20,19 @@ describe("summarize", () => {
 
   it("gameId 只比結尾，不會把 19 當成 9", () => {
     expect(summarize([e(19, true, true)], 9)!.games).toHaveLength(1);
+  });
+});
+
+describe("recency", () => {
+  const now = new Date(2026, 10, 28, 20, 0).getTime();
+  const at = (h: number, day = 28) => new Date(2026, 10, day, h, 0).getTime();
+  it("最近一次同場是我的上一場就是上一把", () => {
+    expect(recency(summarize([e(1, true, true, at(19))])!, at(19), now)).toBe("上一把");
+  });
+  it("同一天但不是上一把就是今天", () => {
+    expect(recency(summarize([e(1, true, true, at(9))])!, at(19), now)).toBe("今天");
+  });
+  it("昨天以前沒有標記", () => {
+    expect(recency(summarize([e(1, true, true, at(23, 27))])!, at(19), now)).toBeNull();
   });
 });

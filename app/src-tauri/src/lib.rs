@@ -78,20 +78,45 @@ async fn lookup_player(state: State<'_, AppState>, riot_id: String) -> CmdResult
 }
 
 /// 匯入一個人的戰績（不給 puuid 就是自己），過程用 `import-progress` 事件回報。
-#[tauri::command]
-async fn import_history(app: AppHandle, state: State<'_, AppState>, puuid: Option<String>) -> CmdResult<import::Progress> {
-    let _guard = state.importing.try_lock().map_err(|_| "已經有匯入在跑了")?;
-    let lcu = Lcu::connect(&state.lol_dir).map_err(err)?;
+/// `wait`：已經有匯入在跑時要排隊等（背景自動更新），還是直接回錯誤（手動按鈕）。
+async fn run_import(app: &AppHandle, state: &AppState, puuid: Option<String>, wait: bool) -> anyhow::Result<import::Progress> {
+    let _guard = if wait {
+        state.importing.lock().await
+    } else {
+        state.importing.try_lock().map_err(|_| anyhow::anyhow!("已經有匯入在跑了"))?
+    };
+    let lcu = Lcu::connect(&state.lol_dir)?;
     let puuid = match puuid {
         Some(p) => p,
-        None => lcu.get::<Summoner>("/lol-summoner/v1/current-summoner").await.map_err(err)?.puuid,
+        None => lcu.get::<Summoner>("/lol-summoner/v1/current-summoner").await?.puuid,
     };
-    let sgp = sgp::Sgp::new(&lcu).await.map_err(err)?;
+    let sgp = sgp::Sgp::new(&lcu).await?;
     import::run(&state.db, &lcu, &sgp, &puuid, |p| {
         let _ = app.emit("import-progress", p);
     })
     .await
-    .map_err(err)
+}
+
+#[tauri::command]
+async fn import_history(app: AppHandle, state: State<'_, AppState>, puuid: Option<String>) -> CmdResult<import::Progress> {
+    run_import(&app, &state, puuid, false).await.map_err(err)
+}
+
+/// 對局結束後自動更新自己的戰績。SGP 要過一陣子才有剛打完的那場，所以沒抓到新的就隔一段時間再試。
+async fn import_after_game(app: AppHandle) {
+    let state = app.state::<AppState>();
+    for wait in [10, 20, 30, 60, 120, 240] {
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        match run_import(&app, &state, None, true).await {
+            Ok(p) if p.added > 0 => {
+                automation::log(&state.data_dir, &format!("自動更新戰績：新增 {} 場", p.added));
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => automation::log(&state.data_dir, &format!("自動更新戰績失敗：{e:#}")),
+        }
+    }
+    automation::log(&state.data_dir, "自動更新戰績：SGP 一直沒有新對局，放棄");
 }
 
 #[tauri::command]
@@ -169,6 +194,25 @@ fn encounters(state: State<'_, AppState>, me: String, others: Vec<String>) -> Cm
         .filter(|o| o != &me)
         .map(|o| db.encounters(&me, &o, 5000).map(|e| (o, e)).map_err(err))
         .collect()
+}
+
+#[derive(Serialize)]
+struct Record {
+    games: i64,
+    wins: i64,
+}
+
+/// 整體戰績（場數、勝場），可以篩模式。
+#[tauri::command]
+fn record(state: State<'_, AppState>, puuid: String, queues: Vec<i64>) -> CmdResult<Record> {
+    let (games, wins) = state.db.lock().unwrap().record(&puuid, &queues).map_err(err)?;
+    Ok(Record { games, wins })
+}
+
+/// 「雙排」「最近遇過」頁：跟我同場過至少 2 場的人。
+#[tauri::command]
+fn people(state: State<'_, AppState>, me: String) -> CmdResult<Vec<db::Person>> {
+    state.db.lock().unwrap().people(&me, 2).map_err(err)
 }
 
 #[tauri::command]
@@ -294,7 +338,11 @@ pub fn run() {
             let settings = automation::load_settings(&dir.join("settings.json"));
             let auto_accept = Arc::new(AtomicBool::new(settings.auto_accept));
             let phase = Arc::new(Mutex::new(String::new()));
-            automation::spawn(app.handle().clone(), lol_dir.clone(), dir.clone(), auto_accept.clone(), phase.clone());
+            let handle = app.handle().clone();
+            let on_game_end = move || {
+                tauri::async_runtime::spawn(import_after_game(handle.clone()));
+            };
+            automation::spawn(app.handle().clone(), lol_dir.clone(), dir.clone(), auto_accept.clone(), phase.clone(), on_game_end);
             app.manage(AppState {
                 db: Mutex::new(db),
                 lol_dir,
@@ -324,6 +372,8 @@ pub fn run() {
             compact_games,
             baseline_rows,
             encounters,
+            record,
+            people,
             static_data,
             client_names,
             gameflow_phase,

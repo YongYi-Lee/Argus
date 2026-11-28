@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Progress, type QueueCount, type Summoner } from "../api";
 import { toMatch, type Match } from "../lib/match";
-import { queueName } from "../lib/format";
+import { pct, queueName } from "../lib/format";
 import type { StaticData } from "../lib/static";
 import { MatchCard, type OpenPlayer } from "./MatchCard";
 import type { Baseline } from "../lib/blame";
@@ -23,14 +23,26 @@ function filterOptions(counts: QueueCount[]) {
   return [...map.entries()].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.count - a.count);
 }
 
-export function PlayerView({ player, isMe, s, connected, onOpen }: {
+/** 新抓到的對局疊在最上面：只取比目前最新一場還新、而且還沒有的。 */
+export function prependNewer(old: Match[], latest: Match[]) {
+  if (!old.length) return latest;
+  const seen = new Set(old.map((m) => m.matchId));
+  const fresh = latest.filter((m) => !seen.has(m.matchId) && m.creation >= old[0].creation);
+  return fresh.length ? [...fresh, ...old] : old;
+}
+
+export type PlayerPage = "matches" | "champions";
+
+export function PlayerView({ player, isMe, s, connected, onOpen, view }: {
   player: Summoner;
   isMe: boolean;
   s: StaticData;
   connected: boolean;
   onOpen: OpenPlayer;
+  view: PlayerPage;
 }) {
   const [counts, setCounts] = useState<QueueCount[]>([]);
+  const [rec, setRec] = useState<{ games: number; wins: number } | null>(null);
   const [filter, setFilter] = useState("全部");
   const [matches, setMatches] = useState<Match[]>([]);
   const [done, setDone] = useState(false);
@@ -38,7 +50,11 @@ export function PlayerView({ player, isMe, s, connected, onOpen }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bases, setBases] = useState<Map<number, Baseline> | undefined>();
-  const [view, setView] = useState<"matches" | "champions">("matches");
+  // 英雄統計開過一次就一直留著，切回來不用重算
+  const [champsOpened, setChampsOpened] = useState(view === "champions");
+  useEffect(() => {
+    if (view === "champions") setChampsOpened(true);
+  }, [view]);
 
   useEffect(() => {
     getBaselines(s).then(setBases).catch((e) => setError(`戰犯分析的基準資料載入失敗：${e}`));
@@ -46,18 +62,30 @@ export function PlayerView({ player, isMe, s, connected, onOpen }: {
 
   const options = useMemo(() => filterOptions(counts), [counts]);
   const total = counts.reduce((a, c) => a + c.count, 0);
-  const queues = useMemo(() => options.find((o) => o.name === filter)?.ids ?? [], [options, filter]);
+  // 場數更新時 options 會重算，用內容當 key，篩選沒變就不會重載列表
+  const queueKey = (options.find((o) => o.name === filter)?.ids ?? []).join(",");
+  const queues = useMemo(() => (queueKey ? queueKey.split(",").map(Number) : []), [queueKey]);
 
-  const load = useCallback(
-    async (reset: boolean) => {
-      const offset = reset ? 0 : matches.length;
-      const rows = await api.listGames(player.puuid, queues, offset, PAGE);
-      const next = rows.map(toMatch);
-      setMatches((old) => (reset ? next : [...old, ...next]));
-      setDone(rows.length < PAGE);
-    },
-    [player.puuid, queues, matches.length],
-  );
+  // 自動載入更多和背景更新都是非同步回呼，用 ref 拿最新的值。gen：換篩選就加一，舊的請求回來直接丟掉。
+  const ref = useRef({ queues, gen: 0, count: 0, loading: false, done: false });
+  ref.current.queues = queues;
+
+  const loadMore = useCallback(async () => {
+    const r = ref.current;
+    if (r.loading || r.done) return;
+    const gen = r.gen;
+    r.loading = true;
+    try {
+      const rows = await api.listGames(player.puuid, r.queues, r.count, PAGE);
+      if (gen !== r.gen) return;
+      r.count += rows.length;
+      r.done = rows.length < PAGE;
+      setMatches((old) => [...old, ...rows.map(toMatch)]);
+      setDone(r.done);
+    } finally {
+      if (gen === r.gen) r.loading = false;
+    }
+  }, [player.puuid]);
 
   const refresh = useCallback(async () => {
     setCounts(await api.queueCounts(player.puuid));
@@ -68,15 +96,64 @@ export function PlayerView({ player, isMe, s, connected, onOpen }: {
   }, [refresh]);
 
   useEffect(() => {
-    load(true).catch((e) => setError(String(e)));
-    // 只在換人或換篩選時重載
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [player.puuid, queues]);
+    api.record(player.puuid, queues).then(setRec).catch(() => {});
+  }, [player.puuid, queues, total]);
+
+  // 換人或換篩選才從頭載
+  useEffect(() => {
+    const r = ref.current;
+    r.gen += 1;
+    r.count = 0;
+    r.done = false;
+    r.loading = false;
+    setMatches([]);
+    setDone(false);
+    loadMore().catch((e) => setError(String(e)));
+  }, [player.puuid, queues, loadMore]);
+
+  // 有新對局（手動更新或對局結束自動更新）：疊在最上面，已經載入的不動
+  const loadNewer = useCallback(async () => {
+    const r = ref.current;
+    if (!r.count) {
+      // 原本是空的（第一次匯入）：當作從頭載
+      r.done = false;
+      return loadMore();
+    }
+    const gen = r.gen;
+    const rows = await api.listGames(player.puuid, r.queues, 0, PAGE);
+    if (gen !== r.gen) return;
+    setMatches((old) => {
+      const next = prependNewer(old, rows.map(toMatch));
+      r.count = next.length;
+      return next;
+    });
+  }, [player.puuid, loadMore]);
 
   useEffect(() => {
-    const off = api.onProgress((p) => p.puuid === player.puuid && setProgress(p));
+    const off = api.onProgress((p) => {
+      if (p.puuid !== player.puuid) return;
+      setProgress(p);
+      if (p.done && p.added > 0) {
+        invalidateBaselines();
+        getBaselines(s).then(setBases).catch(() => {});
+        refresh().catch(() => {});
+        loadNewer().catch((e) => setError(String(e)));
+      }
+    });
     return () => void off.then((f) => f());
-  }, [player.puuid]);
+  }, [player.puuid, s, refresh, loadNewer]);
+
+  // 捲到底自動載入下一頁
+  const sentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el) return;
+    const io = new IntersectionObserver((es) => es[0].isIntersecting && loadMore().catch((e) => setError(String(e))), {
+      rootMargin: "800px",
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [loadMore, view, matches.length > 0]);
 
   const runImport = async () => {
     setBusy(true);
@@ -87,14 +164,8 @@ export function PlayerView({ player, isMe, s, connected, onOpen }: {
       setError(String(e));
     } finally {
       setBusy(false);
-      invalidateBaselines();
-      getBaselines(s).then(setBases).catch(() => {});
-      await refresh();
-      await load(true);
     }
   };
-
-  const wins = matches.filter((m) => m.participants.find((p) => p.puuid === player.puuid)?.win).length;
 
   return (
     <section>
@@ -107,7 +178,12 @@ export function PlayerView({ player, isMe, s, connected, onOpen }: {
           </h2>
           <p className="sub">
             本機 {total.toLocaleString()} 場
-            {matches.length > 0 && `　已載入 ${matches.length} 場勝率 ${Math.round((wins / matches.length) * 100)}%`}
+            {rec && rec.games > 0 && (
+              <>
+                {filter !== "全部" && `　${filter} ${rec.games.toLocaleString()} 場`}
+                {`　勝率 ${pct(rec.wins / rec.games)}（${rec.wins} 勝 ${rec.games - rec.wins} 敗）`}
+              </>
+            )}
           </p>
         </div>
         <div className="row">
@@ -124,39 +200,32 @@ export function PlayerView({ player, isMe, s, connected, onOpen }: {
           </button>
         </div>
       </div>
-      {progress?.done && !busy && (
-        <p className="sub">上次更新：抓 {progress.fetched} 場，新增 {progress.added} 場</p>
-      )}
+      {progress && !progress.done && !busy && <p className="sub">正在更新戰績：已抓 {progress.fetched} 場…</p>}
+      {progress?.done && <p className="sub">上次更新：抓 {progress.fetched} 場，新增 {progress.added} 場</p>}
       {error && <p className="error">{error}</p>}
       {total === 0 && !busy && <p className="sub">本機還沒有這個人的對局，按「從 SGP 更新」抓最近 1000 場。</p>}
 
-      {total > 0 && (
-        <div className="seg">
-          <button className={view === "matches" ? "on" : ""} onClick={() => setView("matches")}>
-            戰績
-          </button>
-          <button className={view === "champions" ? "on" : ""} onClick={() => setView("champions")}>
-            英雄統計
-          </button>
+      {champsOpened && bases && (
+        <div hidden={view !== "champions"}>
+          <ChampionStats puuid={player.puuid} queues={queues} s={s} bases={bases} version={total} />
         </div>
       )}
-
-      {view === "champions" ? (
-        bases && <ChampionStats puuid={player.puuid} queues={queues} s={s} bases={bases} />
-      ) : (
-        <>
-          <div className="matches">
-            {matches.map((m) => (
-              <MatchCard key={m.matchId} m={m} s={s} me={player.puuid} onOpen={onOpen} bases={bases} />
-            ))}
-          </div>
-          {!done && matches.length > 0 && (
-            <button className="more-btn" onClick={() => load(false)}>
+      {view === "champions" && !bases && <p className="sub">載入戰犯基準資料中…</p>}
+      <div hidden={view !== "matches"}>
+        <div className="matches">
+          {matches.map((m) => (
+            <MatchCard key={m.matchId} m={m} s={s} me={player.puuid} onOpen={onOpen} bases={bases} />
+          ))}
+        </div>
+        {!done && matches.length > 0 && (
+          <div ref={sentinel}>
+            <button className="more-btn" onClick={() => loadMore().catch((e) => setError(String(e)))}>
               載入更多
             </button>
-          )}
-        </>
-      )}
+          </div>
+        )}
+        {done && matches.length > PAGE && <p className="sub end-note">已經顯示全部 {matches.length} 場</p>}
+      </div>
     </section>
   );
 }

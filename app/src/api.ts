@@ -28,7 +28,22 @@ export interface QueueCount {
   count: number;
 }
 
+export interface Person {
+  puuid: string;
+  gameName: string;
+  tagLine: string;
+  ally: number;
+  allyWins: number;
+  enemy: number;
+  enemyWins: number;
+  last: number;
+  lastAlly: boolean;
+  lastChampion: number;
+}
+
 export const api = {
+  record: (puuid: string, queues: number[]) => invoke<{ games: number; wins: number }>("record", { puuid, queues }),
+  people: (me: string) => invoke<Person[]>("people", { me }),
   status: () => invoke<Status>("status"),
   lookupPlayer: (riotId: string) => invoke<Summoner>("lookup_player", { riotId }),
   importHistory: (puuid?: string) => invoke<Progress>("import_history", { puuid: puuid ?? null }),

@@ -63,18 +63,40 @@ function Detail({ games, s }: { games: MyGame[]; s: StaticData }) {
   );
 }
 
-export function ChampionStats({ puuid, queues, s, bases }: { puuid: string; queues: number[]; s: StaticData; bases?: Map<number, Baseline> }) {
-  const [games, setGames] = useState<MyGame[] | null>(null);
+/** `version`：本機場數，有新對局時變動，讓統計重算。 */
+export function ChampionStats({ puuid, queues, s, bases, version }: {
+  puuid: string;
+  queues: number[];
+  s: StaticData;
+  bases?: Map<number, Baseline>;
+  version?: number;
+}) {
+  // 全部模式只抓一次、戰犯分數一起算好留著；換篩選只在記憶體裡過濾，不用重算。
+  const [all, setAll] = useState<MyGame[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>("games");
   const [open, setOpen] = useState<number | null>(null);
 
   useEffect(() => {
-    setGames(null);
-    invoke<RawGame[]>("compact_games", { puuid, queues })
-      .then((rows) => setGames(myGames(rows.map(toMatch), puuid, s, bases)))
-      .catch((e) => setError(String(e)));
-  }, [puuid, queues, s, bases]);
+    setAll(null);
+  }, [puuid]);
+
+  // 有新對局時在背景重算，算好前畫面先留著舊的
+  useEffect(() => {
+    let stale = false;
+    invoke<RawGame[]>("compact_games", { puuid, queues: [] })
+      .then((rows) => !stale && (setAll(myGames(rows.map(toMatch), puuid, s, bases)), setError(null)))
+      .catch((e) => !stale && setError(String(e)));
+    return () => {
+      stale = true;
+    };
+  }, [puuid, s, bases, version]);
+
+  const games = useMemo(() => {
+    if (!all || !queues.length) return all;
+    const want = new Set(queues);
+    return all.filter((g) => want.has(g.m.queueId));
+  }, [all, queues]);
 
   const rows = useMemo(() => {
     const t = games ? championTable(games) : [];
