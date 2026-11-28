@@ -1,4 +1,4 @@
-# 發新版：build、簽名、產生 latest.json、建 GitHub Release。
+﻿# 發新版：build、簽名、產生 latest.json、建 GitHub Release。
 # 用法：先把 app\src-tauri\tauri.conf.json、app\src-tauri\Cargo.toml、app\package.json 的版本號改好、commit、push，再執行
 #   .\scripts\release.ps1                 # release notes 用 GitHub 自動產生
 #   .\scripts\release.ps1 -Notes notes.md # 自己寫的 release notes
