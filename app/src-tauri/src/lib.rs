@@ -2,6 +2,7 @@ pub mod automation;
 pub mod db;
 pub mod import;
 pub mod lcu;
+pub mod opgg;
 pub mod sgp;
 pub mod static_data;
 
@@ -244,6 +245,18 @@ async fn static_data(state: State<'_, AppState>) -> CmdResult<Value> {
     state.static_data.get_or_try_init(|| static_data::load(&dir)).await.cloned().map_err(err)
 }
 
+/// 大亂鬥大混亂的英雄評級（OP.GG）。
+#[tauri::command]
+async fn mayhem_list(state: State<'_, AppState>, force: bool) -> CmdResult<Value> {
+    opgg::tier_list(&state.data_dir.join("opgg"), force).await.map_err(err)
+}
+
+/// 大亂鬥大混亂某隻英雄的出裝（OP.GG）。`key` 是 OP.GG 的英雄代號，例如 twistedfate。
+#[tauri::command]
+async fn mayhem_build(state: State<'_, AppState>, key: String, force: bool) -> CmdResult<Value> {
+    opgg::build(&state.data_dir.join("opgg"), &key, force).await.map_err(err)
+}
+
 /// 客戶端的官方繁中佇列名稱和地圖名稱（地圖會因造型不同而換名字，例如屠戮大橋）。
 /// 有連線就從客戶端抓並存檔，沒連線就用上次存的。
 #[tauri::command]
@@ -345,6 +358,10 @@ pub fn run() {
                 tauri::async_runtime::spawn(import_after_game(handle.clone()));
             };
             automation::spawn(app.handle().clone(), lol_dir.clone(), dir.clone(), auto_accept.clone(), phase.clone(), on_game_end);
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(opgg::refresh_loop(dir.join("opgg"), move |key| {
+                let _ = handle.emit("mayhem-updated", key);
+            }));
             app.manage(AppState {
                 db: Mutex::new(db),
                 lol_dir,
@@ -377,6 +394,8 @@ pub fn run() {
             record,
             people,
             static_data,
+            mayhem_list,
+            mayhem_build,
             client_names,
             gameflow_phase,
             current_game,

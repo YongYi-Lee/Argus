@@ -1,0 +1,231 @@
+import { useEffect, useMemo, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { listen } from "@tauri-apps/api/event";
+import { api, type MayhemBuild, type MayhemList, type StatRow } from "../api";
+import { AUGMENT_RARITY, augmentName, champName, itemName, type StaticData } from "../lib/static";
+import { Augment, Champ, Item, Spell } from "./Icons";
+
+const OPGG = "https://op.gg/zh-tw/lol/modes/aram-mayhem";
+const AUG_GRADE = ["S", "A", "B", "C", "D"];
+const RARITIES: { key: string; label: string }[] = [
+  { key: "", label: "全部" },
+  { key: "kSilver", label: "銀牌" },
+  { key: "kGold", label: "金牌" },
+  { key: "kPrismatic", label: "稜鏡" },
+];
+
+const fmt = (n: number) => `${n.toFixed(2)}%`;
+const ago = (sec?: number) => {
+  if (!sec) return "";
+  const m = Math.round((Date.now() / 1000 - sec) / 60);
+  return m < 1 ? "剛剛" : m < 60 ? `${m} 分鐘前` : `${Math.round(m / 60)} 小時前`;
+};
+
+function Items({ s, ids, size = 28 }: { s: StaticData; ids: number[]; size?: number }) {
+  return (
+    <span className="mh-items">
+      {ids.map((id, i) => (
+        <span key={i} className="mh-step">
+          {i > 0 && <span className="mh-arrow">›</span>}
+          <Item s={s} id={id} size={size} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function StatTable({ s, rows, label, limit }: { s: StaticData; rows: StatRow[]; label: string; limit: number }) {
+  if (!rows.length) return null;
+  return (
+    <section className="mh-card">
+      <h3>{label}</h3>
+      <table className="mh-table">
+        <thead>
+          <tr>
+            <th />
+            <th className="num">勝率</th>
+            <th className="num">選用率</th>
+            <th className="num">場次</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.slice(0, limit).map((r, i) => (
+            <tr key={i}>
+              <td title={r.ids.map((id) => itemName(s, id)).join(" → ")}>
+                <Items s={s} ids={r.ids} />
+              </td>
+              <td className="num">{fmt(r.winRate)}</td>
+              <td className="num sub">{fmt(r.pickRate)}</td>
+              <td className="num sub">{r.play.toLocaleString()}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function Detail({ s, champ, build, onRefresh }: { s: StaticData; champ: { id: number; key: string; tier: number; rank: number }; build: MayhemBuild; onRefresh: () => void }) {
+  const [rarity, setRarity] = useState("");
+  const [q, setQ] = useState("");
+  const spellKey = (name: string) => Number(Object.entries(s.spells).find(([, v]) => v.id === name)?.[0] ?? 0);
+  const augs = build.augments.filter(
+    (a) => (!rarity || s.augments[a.id]?.rarity === rarity) && (!q || augmentName(s, a.id).includes(q)),
+  );
+  return (
+    <div className="mh-detail">
+      <section className="mh-card mh-head">
+        <Champ s={s} id={champ.id} size={72} />
+        <div className="mh-head-main">
+          <div className="row between">
+            <h2>
+              <span className={`mh-tier t${champ.tier}`}>{champ.tier}</span> {champName(s, champ.id)}
+              <span className="sub"> 第 {champ.rank} 名</span>
+            </h2>
+            <span className="sub">
+              {ago(build.fetchedAt)}更新{" "}
+              <button className="link" onClick={onRefresh}>重新抓取</button>
+            </span>
+          </div>
+          <div className="mh-head-grid">
+            <div>
+              <h4>召喚師技能</h4>
+              <div className="mh-spells">
+              {build.spells.map((pair, i) => (
+                <div key={i} className="mh-items">
+                  {pair.map((n) => <Spell key={n} s={s} id={spellKey(n)} size={28} />)}
+                </div>
+              ))}
+              </div>
+            </div>
+            <div>
+              <h4>技能加點　<b className="mh-prio">{build.skillPriority.join(" › ")}</b></h4>
+              <div className="mh-skills">
+                {build.skillOrder.map((k, i) => (
+                  <span key={i} className={`mh-skill k${k}`}>{k}</span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div className="mh-cols">
+        <div>
+          <StatTable s={s} rows={build.coreBuilds} label="推薦裝備配置" limit={8} />
+          <StatTable s={s} rows={build.boots} label="鞋子" limit={5} />
+          <StatTable s={s} rows={build.starterItems} label="起始裝備" limit={5} />
+        </div>
+        <section className="mh-card">
+          <h3>強化符文</h3>
+          <div className="row mh-filter">
+            {RARITIES.map((r) => (
+              <button key={r.key} className={rarity === r.key ? "nav on" : "nav"} onClick={() => setRarity(r.key)}>
+                {r.label}
+              </button>
+            ))}
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜尋強化符文" />
+          </div>
+          <div className="mh-augs">
+            {augs.map((a) => {
+              const color = AUGMENT_RARITY[s.augments[a.id]?.rarity ?? ""];
+              return (
+                <div key={a.id} className="mh-aug" title={`表現 ${a.performance.toFixed(1)}・熱門度 ${a.popular.toFixed(2)}`}>
+                  <Augment s={s} id={a.id} size={28} />
+                  <span style={{ color }}>{augmentName(s, a.id)}</span>
+                  <b className={`mh-grade g${a.tier}`}>{AUG_GRADE[a.tier] ?? "—"}</b>
+                </div>
+              );
+            })}
+            {!augs.length && <p className="sub">沒有符合的強化。</p>}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export function Mayhem({ s }: { s: StaticData }) {
+  const [list, setList] = useState<MayhemList | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(null);
+  const [builds, setBuilds] = useState<Record<string, MayhemBuild>>({});
+  const [buildError, setBuildError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [q, setQ] = useState("");
+
+  const loadList = (force = false) => {
+    setListError(null);
+    api.mayhemList(force).then((l) => {
+      setList(l);
+      setSel((k) => k ?? l.champions[0]?.key ?? null);
+    }).catch((e) => setListError(String(e)));
+  };
+  useEffect(() => loadList(), []);
+
+  const loadBuild = (key: string, force = false) => {
+    setBuildError(null);
+    setLoading(true);
+    api.mayhemBuild(key, force)
+      .then((b) => setBuilds((m) => ({ ...m, [key]: b })))
+      .catch((e) => setBuildError(String(e)))
+      .finally(() => setLoading(false));
+  };
+  useEffect(() => {
+    if (sel && !builds[sel]) loadBuild(sel);
+  }, [sel]);
+
+  // 背景更新完一份就換上新的（只換已經看過的英雄，其他的點開時直接讀存檔）
+  useEffect(() => {
+    const un = listen<string>("mayhem-updated", ({ payload }) => {
+      if (payload === "list") return loadList();
+      setBuilds((m) => {
+        if (m[payload]) api.mayhemBuild(payload).then((b) => setBuilds((n) => ({ ...n, [payload]: b }))).catch(() => {});
+        return m;
+      });
+    });
+    return () => void un.then((f) => f());
+  }, []);
+
+  const champs = useMemo(
+    () => (list?.champions ?? []).filter((c) => !q || champName(s, c.id).includes(q) || c.key.includes(q.toLowerCase())),
+    [list, q, s],
+  );
+  const champ = list?.champions.find((c) => c.key === sel);
+  const build = sel ? builds[sel] : undefined;
+
+  return (
+    <div className="mayhem">
+      <p className="sub mh-source">
+        資料來源：
+        <button className="link" onClick={() => openUrl(sel ? `${OPGG}/${sel}/build` : OPGG)}>OP.GG 大亂鬥大混亂</button>
+        {list && `・${list.patch} 版・${ago(list.fetchedAt)}更新`}
+        {list && <> <button className="link" onClick={() => loadList(true)}>重新抓取</button></>}
+      </p>
+      {listError && <p className="error">{listError}</p>}
+      {!list && !listError && <p className="sub">讀取 OP.GG 中…</p>}
+      {list && (
+        <div className="mh-layout">
+          <aside className="mh-list">
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜尋英雄" />
+            <div className="mh-rows">
+              {champs.map((c) => (
+                <button key={c.key} className={c.key === sel ? "mh-row on" : "mh-row"} onClick={() => setSel(c.key)}>
+                  <span className="mh-rank">{c.rank}</span>
+                  <Champ s={s} id={c.id} size={28} />
+                  <span className="mh-name">{champName(s, c.id)}</span>
+                  <span className={`mh-tier t${c.tier}`}>{c.tier}</span>
+                </button>
+              ))}
+            </div>
+          </aside>
+          <div className="mh-main">
+            {buildError && <p className="error">{buildError}</p>}
+            {loading && !build && <p className="sub">讀取 {champ ? champName(s, champ.id) : ""} 的出裝中…</p>}
+            {champ && build && <Detail s={s} champ={champ} build={build} onRefresh={() => loadBuild(champ.key, true)} />}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

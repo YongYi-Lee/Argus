@@ -8,14 +8,16 @@ import { AutoAccept } from "./components/AutoAccept";
 import { Updater } from "./components/Updater";
 import { CurrentGame } from "./components/CurrentGame";
 import { People, usePeople } from "./components/People";
+import { Mayhem } from "./components/Mayhem";
 import "./App.css";
 
-type Page = "matches" | "champions" | "duo" | "met";
+type Page = "matches" | "champions" | "duo" | "met" | "mayhem";
 const PAGES: { key: Page; label: string }[] = [
   { key: "matches", label: "戰績" },
   { key: "champions", label: "英雄統計" },
   { key: "duo", label: "雙排" },
   { key: "met", label: "最近遇過" },
+  { key: "mayhem", label: "大混亂出裝" },
 ];
 
 export default function App() {
@@ -176,6 +178,12 @@ export default function App() {
               </div>
             ),
         )}
+
+      {s && visited.has("mayhem") && (
+        <div hidden={page !== "mayhem"}>
+          <Mayhem s={s} />
+        </div>
+      )}
     </main>
     </div>
   );

@@ -1,6 +1,6 @@
 [package]
 name = "argus"
-version = "0.2.0"
+version = "0.3.0"
 description = "Argus：LoL 台服戰績、組隊偵測、戰犯分析"
 authors = ["YongYi-Lee"]
 edition = "2024"
@@ -22,7 +22,8 @@ anyhow = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 sysinfo = "0.33"
-tokio = { version = "1", features = ["time", "sync"] }
+tokio = { version = "1", features = ["time", "sync", "macros"] }
+regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tauri-plugin-process = "2"
 

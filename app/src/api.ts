@@ -41,6 +41,33 @@ export interface Person {
   lastChampion: number;
 }
 
+export interface MayhemList {
+  patch: string;
+  fetchedAt: number;
+  champions: { id: number; key: string; tier: number; rank: number }[];
+}
+
+/** OP.GG 的統計列：pickRate、winRate 是百分比（0–100）。 */
+export interface StatRow {
+  ids: number[];
+  play: number;
+  pickRate: number;
+  winRate: number;
+}
+
+export interface MayhemBuild {
+  fetchedAt: number;
+  /** 召喚師技能，用 Data Dragon 的英文 id（SummonerFlash）。 */
+  spells: string[][];
+  skillPriority: string[];
+  skillOrder: string[];
+  coreBuilds: StatRow[];
+  boots: StatRow[];
+  starterItems: StatRow[];
+  /** tier 0–4 = S–D，5 = 樣本太少。 */
+  augments: { id: number; tier: number; performance: number; popular: number }[];
+}
+
 export const api = {
   record: (puuid: string, queues: number[]) => invoke<{ games: number; wins: number }>("record", { puuid, queues }),
   people: (me: string) => invoke<Person[]>("people", { me }),
@@ -50,6 +77,8 @@ export const api = {
   listGames: (puuid: string, queues: number[], offset: number, limit: number) =>
     invoke<RawGame[]>("list_games", { puuid, queues, offset, limit }),
   queueCounts: (puuid: string) => invoke<QueueCount[]>("queue_counts", { puuid }),
+  mayhemList: (force = false) => invoke<MayhemList>("mayhem_list", { force }),
+  mayhemBuild: (key: string, force = false) => invoke<MayhemBuild>("mayhem_build", { key, force }),
   onProgress: (cb: (p: Progress) => void): Promise<UnlistenFn> =>
     listen<Progress>("import-progress", (e) => cb(e.payload)),
 };
