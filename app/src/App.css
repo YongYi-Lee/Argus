@@ -784,6 +784,14 @@ button.danger {
   content: " ▼";
   font-size: 10px;
 }
+.champ-table th.sorted.asc::after {
+  content: " ▲";
+}
+
+.champ-table .rank {
+  width: 2em;
+  padding-right: 0;
+}
 
 .champ-table .num {
   text-align: right;

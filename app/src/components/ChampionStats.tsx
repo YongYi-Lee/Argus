@@ -75,6 +75,7 @@ export function ChampionStats({ puuid, queues, s, bases, version }: {
   const [raw, setRaw] = useState<Match[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>("games");
+  const [asc, setAsc] = useState(false); // 再點一次同一欄：反過來排
   const [open, setOpen] = useState<number | null>(null);
 
   useEffect(() => {
@@ -105,9 +106,21 @@ export function ChampionStats({ puuid, queues, s, bases, version }: {
 
   const rows = useMemo(() => {
     const t = games ? championTable(games) : [];
-    const v = (r: ChampRow) => (sort === "placement" ? -(r.placement ?? 99) : (r[sort] ?? -1));
-    return [...t].sort((a, b) => v(b) - v(a) || b.games - a.games);
-  }, [games, sort]);
+    // 名次越小越好，取負號讓「預設」一樣是好的在上面；沒資料的（null）不管正反都排最後
+    const v = (r: ChampRow) => (sort === "placement" ? (r.placement === null ? null : -r.placement) : r[sort]);
+    const dir = asc ? -1 : 1;
+    return [...t].sort((a, b) => {
+      const x = v(a);
+      const y = v(b);
+      if (x === null || y === null) return (x === null ? 1 : 0) - (y === null ? 1 : 0) || b.games - a.games;
+      return dir * (y - x) || b.games - a.games;
+    });
+  }, [games, sort, asc]);
+
+  const sortBy = (k: SortKey) => {
+    if (k === sort) setAsc(!asc);
+    else (setSort(k), setAsc(false));
+  };
 
   if (error) return <p className="error">{error}</p>;
   if (!games) return <p className="sub">計算中…</p>;
@@ -136,18 +149,25 @@ export function ChampionStats({ puuid, queues, s, bases, version }: {
       <table className="champ-table">
         <thead>
           <tr>
+            <th className="num rank">#</th>
             <th>英雄</th>
             {cols.map((c) => (
-              <th key={c.key} className={sort === c.key ? "num sorted" : "num"} title={c.title} onClick={() => setSort(c.key)}>
+              <th
+                key={c.key}
+                className={sort === c.key ? (asc ? "num sorted asc" : "num sorted") : "num"}
+                title={c.title ?? "點一下排序，再點一下反過來"}
+                onClick={() => sortBy(c.key)}
+              >
                 {c.label}
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
+          {rows.map((r, i) => (
             <Fragment key={r.championId}>
               <tr className={open === r.championId ? "open" : ""} onClick={() => setOpen(open === r.championId ? null : r.championId)}>
+                <td className="num rank sub">{i + 1}</td>
                 <td>
                   <div className="who">
                     <Champ s={s} id={r.championId} size={28} />
@@ -168,7 +188,7 @@ export function ChampionStats({ puuid, queues, s, bases, version }: {
               </tr>
               {open === r.championId && (
                 <tr className="detail-row">
-                  <td colSpan={cols.length + 1}>
+                  <td colSpan={cols.length + 2}>
                     <Detail games={games.filter((g) => g.p.championId === r.championId)} s={s} />
                   </td>
                 </tr>
