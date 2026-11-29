@@ -1,6 +1,6 @@
 [package]
 name = "argus"
-version = "0.3.3"
+version = "0.3.4"
 description = "Argus：LoL 台服戰績、組隊偵測、戰犯分析"
 authors = ["YongYi-Lee"]
 edition = "2024"
