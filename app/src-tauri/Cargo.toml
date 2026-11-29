@@ -1,6 +1,6 @@
 [package]
 name = "argus"
-version = "0.3.0"
+version = "0.3.1"
 description = "Argus：LoL 台服戰績、組隊偵測、戰犯分析"
 authors = ["YongYi-Lee"]
 edition = "2024"
@@ -46,3 +46,4 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+tauri-plugin-single-instance = "2"

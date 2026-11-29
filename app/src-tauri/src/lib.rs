@@ -382,11 +382,38 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// 開發版（tauri dev）用自己的資料夾 `io.github.argus.dev`，不會改到正式版的資料。
+/// 第一次開啟時從正式版複製一份資料庫和設定過去，之後兩邊各自獨立。
+fn data_dir(app: &tauri::App) -> tauri::Result<PathBuf> {
+    let prod = app.path().app_data_dir()?;
+    if !cfg!(debug_assertions) {
+        return Ok(prod);
+    }
+    let name = prod.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dev = prod.with_file_name(format!("{name}.dev"));
+    if !dev.join("argus.db").exists() && prod.join("argus.db").exists() {
+        let _ = std::fs::create_dir_all(&dev);
+        // VACUUM INTO：正式版開著也能複製出一份完整、一致的資料庫
+        let copied = rusqlite::Connection::open(prod.join("argus.db"))
+            .and_then(|c| c.execute("VACUUM INTO ?1", [dev.join("argus.db").to_string_lossy()]));
+        if let Err(e) = copied {
+            eprintln!("複製正式版資料庫失敗，開發版從空的開始：{e}");
+        }
+        for f in ["settings.json", "client_names.json"] {
+            let _ = std::fs::copy(prod.join(f), dev.join(f));
+        }
+    }
+    Ok(dev)
+}
+
+/// 視窗和系統匣上的名稱：開發版加註，才分得出是哪一個。
+const TITLE: &str = if cfg!(debug_assertions) { "Argus（開發版）" } else { "Argus" };
+
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "顯示", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "結束", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
-    let mut tray = TrayIconBuilder::with_id("main").tooltip("Argus").menu(&menu).show_menu_on_left_click(false);
+    let mut tray = TrayIconBuilder::with_id("main").tooltip(TITLE).menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
@@ -407,12 +434,17 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 一次只能開一個（正式版、開發版都算）：再開一次只會把已經開著的那個叫出來
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = data_dir(app)?;
             let _ = std::fs::create_dir_all(&dir);
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_title(TITLE);
+            }
             perf::init(&dir);
             perf::record("app_start", 0.0, true, serde_json::json!({ "version": app.package_info().version.to_string() }));
             let db = Db::open(&dir.join("argus.db")).map_err(|e| e.to_string())?;
