@@ -69,7 +69,7 @@ export function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
 }
 
 /** 定時輪詢的指令：每幾秒一次，正常時不記，只記慢的（超過這麼多毫秒）或失敗的，免得紀錄被洗版。 */
-const POLLED = new Set(["status", "current_game", "gameflow_phase"]);
+const POLLED = new Set(["status", "current_game", "gameflow_phase", "champ_select"]);
 const SLOW_MS = 200;
 
 async function timedInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {

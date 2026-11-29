@@ -6,7 +6,7 @@ import { recency, summarize, summaryText, type Encounter } from "../lib/encounte
 import { ago, queueName } from "../lib/format";
 import { champName } from "../lib/static";
 import type { StaticData } from "../lib/static";
-import type { Summoner } from "../api";
+import { api, type MayhemList, type Summoner } from "../api";
 import { Champ } from "./Icons";
 
 /** 有雙方名單的階段（選角、載入、遊戲中、結算前）。 */
@@ -108,6 +108,7 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
   }, [me, gameId, imported]);
 
   if (!game || game.teams.length === 0) return null;
+  const pickable = phase === "ChampSelect" && isMayhem(game);
 
   const encounterLine = (p: RosterPlayer) => {
     if (party.includes(p.puuid)) return <div className="met sub">跟你一起排</div>;
@@ -135,6 +136,7 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
         <h3>這場對局</h3>
         <span className="sub">{premades ? `有 ${premades} 組組隊` : "沒有看到組隊"}</span>
       </div>
+      {pickable && <ChampSelectTiers s={s} />}
       <div className="cg-teams">
         {game.teams.map((t) => (
           <div key={t.side} className="cg-team">
@@ -167,5 +169,52 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
         ))}
       </div>
     </section>
+  );
+}
+
+type Bench = { localCellId: number; bench: number[]; team: { cellId: number; championId: number }[] };
+const SOURCE_LABEL = { me: "你的", bench: "板凳", team: "隊友" } as const;
+
+/** 大混亂選角：我能拿到的英雄（自己的、板凳區、隊友的可以交換）和 OP.GG 的 tier，照排名排。 */
+function ChampSelectTiers({ s }: { s: StaticData }) {
+  const [list, setList] = useState<MayhemList | null>(null);
+  const [cs, setCs] = useState<Bench | null>(null);
+  useEffect(() => {
+    api.mayhemList().then(setList).catch(() => {});
+    const tick = () => document.hidden || invoke<Bench | null>("champ_select").then(setCs).catch(() => {});
+    tick();
+    const id = setInterval(tick, 3000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+  if (!list || !cs) return null;
+  const opts: { id: number; from: keyof typeof SOURCE_LABEL }[] = [];
+  for (const p of cs.team) if (p.championId) opts.push({ id: p.championId, from: p.cellId === cs.localCellId ? "me" : "team" });
+  for (const id of cs.bench) if (id) opts.push({ id, from: "bench" });
+  const info = new Map(list.champions.map((c) => [c.id, c]));
+  const rows = opts
+    .map((o) => ({ ...o, c: info.get(o.id) }))
+    .sort((a, b) => (a.c?.rank ?? 9999) - (b.c?.rank ?? 9999));
+  if (!rows.length) return null;
+  return (
+    <div className="cs-tiers">
+      {rows.map((r) => (
+        <div key={r.id} className={r.from === "me" ? "cs-opt me" : "cs-opt"} title={r.c ? `OP.GG 排名 ${r.c.rank}` : "OP.GG 沒有資料"}>
+          <Champ s={s} id={r.id} size={32} />
+          <div>
+            <div>
+              {r.c ? <span className={`mh-tier t${r.c.tier}`}>{r.c.tier}</span> : <span className="mh-tier">—</span>} {champName(s, r.id)}
+            </div>
+            <div className="sub">
+              {SOURCE_LABEL[r.from]}
+              {r.c && `・#${r.c.rank}`}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }

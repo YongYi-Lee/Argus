@@ -141,23 +141,23 @@ img {
   position: absolute;
   left: 0.8vw;
   top: 26vh;
-  width: clamp(190px, 14vw, 300px);
-  padding: 0.5rem 0.6rem;
-  border-radius: 8px;
+  width: clamp(150px, 11vw, 230px);
+  padding: 0.35rem 0.45rem;
+  border-radius: 6px;
   background: rgba(10, 14, 20, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.1);
 }
 .ov-rank-head {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.15rem;
 }
 .ov-rank-head button {
   font: inherit;
-  font-size: 0.8rem;
-  padding: 0.1rem 0.4rem;
+  font-size: 0.7rem;
+  padding: 0.05rem 0.3rem;
   border: none;
-  border-radius: 4px;
+  border-radius: 3px;
   background: transparent;
   color: #9aa4b2;
   cursor: pointer;
@@ -169,27 +169,27 @@ img {
 .ov-rank-head .ov-rank-title {
   margin-right: auto;
   padding-left: 0;
-  font-size: 0.85rem;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 .ov-rank-list {
-  margin-top: 0.4rem;
-  max-height: 45vh;
+  margin-top: 0.3rem;
+  max-height: 22.5vh;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: #3a4352 transparent;
 }
 .ov-rank-list p {
-  margin: 0.3rem 0;
-  font-size: 0.8rem;
+  margin: 0.2rem 0;
+  font-size: 0.7rem;
   color: #9aa4b2;
 }
 .ov-rank-row {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.15rem 0.2rem;
-  border-radius: 4px;
+  gap: 0.3rem;
+  padding: 0.1rem 0.15rem;
+  border-radius: 3px;
   border: 1px solid transparent;
 }
 .ov-rank-row.now {
@@ -200,17 +200,17 @@ img {
   flex: none;
   width: 1.8em;
   text-align: right;
-  font-size: 0.75rem;
+  font-size: 0.65rem;
   color: #6f7887;
 }
 .ov-rank-row img {
   flex: none;
-  border-radius: 3px;
+  border-radius: 2px;
 }
 .ov-rank-row b {
   flex: 1;
   min-width: 0;
-  font-size: 0.85rem;
+  font-size: 0.75rem;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -220,7 +220,7 @@ img {
   flex: none;
   font-style: normal;
   font-weight: 700;
-  font-size: 0.8rem;
+  font-size: 0.7rem;
   width: 1.5em;
   text-align: center;
 }

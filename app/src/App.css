@@ -318,6 +318,25 @@ button.danger {
   font-size: 16px;
 }
 
+.cs-tiers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.cs-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.cs-opt.me {
+  border-color: #e5b64c;
+}
+
 .cg-teams {
   display: grid;
   grid-template-columns: 1fr 1fr;

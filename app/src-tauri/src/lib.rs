@@ -187,6 +187,26 @@ async fn current_game(state: State<'_, AppState>) -> CmdResult<Option<Value>> {
     })))
 }
 
+/// 選角畫面：板凳區的英雄、我隊每個人目前的英雄（可以交換）、我的 cellId。不在選角回傳 null。
+#[tauri::command]
+async fn champ_select(state: State<'_, AppState>) -> CmdResult<Option<Value>> {
+    let lcu = Lcu::connect(&state.lol_dir).map_err(err)?;
+    let s: Value = match lcu.get("/lol-champ-select/v1/session").await {
+        Ok(s) => s,
+        Err(_) => return Ok(None),
+    };
+    let bench: Vec<&Value> = s["benchChampions"].as_array().map(|a| a.iter().map(|b| &b["championId"]).collect()).unwrap_or_default();
+    let team: Vec<Value> = s["myTeam"]
+        .as_array()
+        .map(|a| a.iter().map(|p| serde_json::json!({ "cellId": p["cellId"], "championId": p["championId"] })).collect())
+        .unwrap_or_default();
+    Ok(Some(serde_json::json!({
+        "localCellId": s["localPlayerCellId"],
+        "bench": bench,
+        "team": team,
+    })))
+}
+
 /// 用客戶端 PUUID 查名字（名單裡名稱被隱藏時用）。
 #[tauri::command]
 async fn summoner_by_puuid(state: State<'_, AppState>, puuid: String) -> CmdResult<Summoner> {
@@ -515,6 +535,7 @@ pub fn run() {
             client_names,
             gameflow_phase,
             current_game,
+            champ_select,
             summoner_by_puuid,
             get_settings,
             set_auto_accept,

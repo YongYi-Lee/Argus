@@ -114,7 +114,7 @@ function RankList({ s, build, offered }: { s: StaticData; build: MayhemBuild; of
           {rows.map((a) => (
             <div key={a.id} className={offered.has(a.id) ? "ov-rank-row now" : "ov-rank-row"}>
               <small>{rank.get(a.id)}</small>
-              <Img src={augmentIcon(s, a.id)} size={22} />
+              <Img src={augmentIcon(s, a.id)} size={18} />
               <b style={{ color: AUGMENT_RARITY[s.augments[a.id]?.rarity ?? ""] }}>{augmentName(s, a.id)}</b>
               <em className={`g${a.tier}`}>{GRADE[a.tier] ?? "—"}</em>
             </div>
