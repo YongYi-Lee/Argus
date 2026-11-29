@@ -47,6 +47,7 @@ $latest = [ordered]@{
 $latestPath = Join-Path $bundle "latest.json"
 [IO.File]::WriteAllText($latestPath, ($latest | ConvertTo-Json -Depth 5))
 
-$notesArgs = if ($Notes) { @("--notes-file", $Notes) } else { @("--generate-notes") }
+# 外面要包 @()：if 只回一個元素時 PowerShell 會拆成字串，splat 就壞掉
+$notesArgs = @(if ($Notes) { "--notes-file", $Notes } else { "--generate-notes" })
 gh release create $tag -R $repo --target main --title "Argus $tag" @notesArgs $setup $msi $latestPath
 if ($LASTEXITCODE -ne 0) { throw "建立 release 失敗" }
