@@ -2,36 +2,47 @@
 // 滑鼠移到面板上時才接收滑鼠（後端判斷），面板隨時可以拖，位置存在 localStorage。
 // 資料來源是 OP.GG 大亂鬥：混亂，所以只在 KIWI 系列模式顯示。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "../lib/perf";
+import { invoke, record } from "../lib/perf";
 import { listen } from "@tauri-apps/api/event";
 import { api, type MayhemBuild, type MayhemList } from "../api";
 import { advise, type Tip } from "../lib/buildAdvice";
 import { parseLive, type RawLive } from "../lib/live";
 import { nextSkill } from "../lib/skill";
 import { AUGMENT_RARITY, augmentIcon, augmentName, itemName, loadStatic, type StaticData } from "../lib/static";
-import { matchCards, pick, type Card, type OcrLine } from "../lib/augmentMatch";
+import { clickKind, matchCards, mergeCards, pick, ranks, spacing, type Card, type OcrLine } from "../lib/augmentMatch";
 import { Img, Item } from "./Icons";
 
 const GRADE = ["S", "A", "B", "C", "D"];
+const HOLD_MS = 1500;
+const REROLL_CHECK_MS = 1500;
 
 /**
  * 海克斯選卡：每張卡上方一條資訊列（圖示、名稱、推薦標籤、等級字母），跟 OP.GG 一樣。
  * 位置從 OCR 讀到的卡名推算：卡片間距當卡寬，資訊列放在卡名上方約一張卡高的地方。
  * 整條滑鼠穿透，不會擋到點卡。
  */
-function AugmentBars({ s, cards, build }: { s: StaticData; cards: Card[]; build: MayhemBuild | null }) {
+function AugmentBars({ s, cards, skip, noBest, build }: {
+  s: StaticData;
+  cards: Card[];
+  /** 剛被骰掉、新卡還沒讀到的卡：不畫。 */
+  skip: Set<number>;
+  /** 有卡位在等新卡時不標推薦，免得只在剩下的卡裡選。 */
+  noBest: boolean;
+  build: MayhemBuild | null;
+}) {
   const rated = build?.augments ?? [];
-  const best = pick(cards, rated);
-  const gaps = cards.slice(1).map((c, i) => c.cx - cards[i].cx).sort((a, b) => a - b);
-  const d = gaps[Math.floor(gaps.length / 2)] ?? 0.12; // 卡片間距（佔畫面寬）
+  const best = noBest ? null : pick(cards, rated);
+  const rank = ranks(rated);
+  const d = spacing(cards); // 卡片間距（佔畫面寬），用全部卡位算才不會因為少一張變寬
   return (
     <>
-      {cards.map((c) => {
+      {cards.filter((c) => !skip.has(c.id)).map((c) => {
         const a = rated.find((r) => r.id === c.id);
         const grade = a ? (GRADE[a.tier] ?? "—") : "—";
         const style: React.CSSProperties = {
           left: `${c.cx * 100}vw`,
-          top: `max(0.5vh, calc(${c.top * 100}vh - ${d * 0.72 * 100}vw))`,
+          // 資訊列下緣在卡名上方約一張卡高；放不下就貼著畫面頂端（2.8em ≈ 資訊列高度）
+          top: `max(0.5vh, calc(${c.top * 100}vh - ${d * 0.72 * 100}vw - 2.8em))`,
           width: `${d * 0.92 * 100}vw`,
         };
         return (
@@ -41,6 +52,7 @@ function AugmentBars({ s, cards, build }: { s: StaticData; cards: Card[]; build:
             </span>
             <b>{augmentName(s, c.id)}</b>
             {c.id === best && <i>推薦</i>}
+            {rank.has(c.id) && <small>{rank.get(c.id)}/{rated.length}</small>}
             <em className={`g${a?.tier ?? 5}`}>{grade}</em>
           </div>
         );
@@ -151,13 +163,56 @@ export function Overlay() {
   const [raw, setRaw] = useState<RawLive | null>(null);
   const [build, setBuild] = useState<{ key: string; b: MayhemBuild } | null>(null);
   const [ocr, setOcr] = useState<OcrLine[]>([]);
+  const [cards, setCards] = useState<Card[]>([]);
+  const cardsRef = useRef(cards);
+  const clickedAt = useRef(0); // 最後一次點卡的時間（毫秒，後端時鐘）
+  /** 選好卡了：這幾張之後再讀到（淡出中）也不顯示，直到出現別的卡或整排消失。 */
+  const picked = useRef<Set<number> | null>(null);
+  /** 這輪被骰掉的卡：動畫中還讀得到也不加回來。 */
+  const gone = useRef(new Set<number>());
+  /** 剛重骰、新卡還沒讀到的卡位（x）；這段時間不顯示推薦，免得只在兩張裡選。 */
+  const [pending, setPending] = useState<number | null>(null);
+  const [hidden, setHidden] = useState(false);
+  const latest = useRef<Card[]>([]); // 最近一次 OCR 比對到的卡（沒過濾被骰掉的）
+  cardsRef.current = cards;
 
   useEffect(() => {
     loadStatic().then(setS).catch(() => {});
     api.mayhemList().then(setList).catch(() => {});
     const offs = [
       listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),
-      listen<OcrLine[]>("augment-ocr", (e) => setOcr(e.payload)),
+      // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
+      listen<{ at: number; lines: OcrLine[] }>("augment-ocr", (e) => {
+        if (e.payload.at >= clickedAt.current) setOcr(e.payload.lines);
+      }),
+      // 左鍵點卡：點卡面 = 選好了，全部馬上收掉；點下面的重骰 = 只收那一張，等新卡讀到再顯示。點空白處不理會。
+      listen<[number, number, number]>("overlay-click", (e) => {
+        const [x, y, at] = e.payload;
+        const now = cardsRef.current;
+        if (!now.length) return;
+        const hit = clickKind(now, x, y, window.innerWidth / window.innerHeight);
+        record("augment_click", 0, true, { x: +x.toFixed(3), y: +y.toFixed(3), kind: hit?.kind ?? null });
+        if (!hit) return;
+        clickedAt.current = at;
+        if (hit.kind === "pick") {
+          picked.current = new Set(now.map((c) => c.id));
+          setHidden(true);
+          invoke("ocr_picked").catch(() => {}); // 後端停止截圖，等下一個選卡等級
+        } else {
+          // 卡位記憶留著（間距、點擊範圍才算得對），只是不畫；同位置讀到新卡時 mergeCards 會換掉
+          const old = hit.card;
+          gone.current.add(old.id);
+          setPending(old.cx);
+          invoke("ocr_burst").catch(() => {}); // 後端密集截圖，新卡一出來就讀到
+          // 沒骰到（沒點到按鈕、遊戲沒反應）：REROLL_CHECK_MS 後同位置還是舊卡，就顯示回來
+          setTimeout(() => {
+            if (!gone.current.has(old.id)) return;
+            if (!latest.current.some((c) => c.id === old.id)) return;
+            gone.current.delete(old.id);
+            setPending((x) => (x === old.cx ? null : x));
+          }, REROLL_CHECK_MS);
+        }
+      }),
     ];
     return () => offs.forEach((p) => void p.then((f) => f()));
   }, []);
@@ -170,18 +225,52 @@ export function Overlay() {
     api.mayhemBuild(key).then((b) => setBuild({ key, b })).catch(() => {});
   }, [key]);
 
-  if (!s || !game || !game.gameMode.startsWith("KIWI")) return null;
   const b = build && build.key === key ? build.b : null;
+  const matched = useMemo(() => {
+    if (!s || !ocr.length) return [];
+    // 比對的名單：這隻英雄 OP.GG 有資料的海克斯；還沒載到就用全部
+    const ids = b?.augments.length ? b.augments.map((a) => a.id) : Object.keys(s.augments).map(Number);
+    return matchCards(ocr, ids.map((id) => ({ id, name: s.augments[id]?.name ?? "" })));
+  }, [ocr, s, b]);
+  // OCR 常常有幾幀讀不到（滑鼠移上去的卡有金框、動畫）：每個卡位分開記，讀不到的位置保留舊的，
+  // 同位置讀到別張（重骰）馬上換；整排都讀不到超過 HOLD_MS 才收掉
+  const sig = matched.map((c) => c.id).join();
+  latest.current = matched;
+  useEffect(() => {
+    const m = matched.filter((c) => !gone.current.has(c.id));
+    if (m.length) {
+      const p = picked.current;
+      if (p) {
+        if (m.every((c) => p.has(c.id))) return; // 選好後還讀到同樣的卡：淡出中，不顯示
+        picked.current = null; // 出現別的卡：新的一輪
+        gone.current.clear();
+        setHidden(false);
+        setCards(m);
+        return;
+      }
+      setCards((prev) => mergeCards(prev, m));
+      setPending((x) => (x !== null && m.some((c) => Math.abs(c.cx - x) < 0.05) ? null : x));
+      return;
+    }
+    if (matched.length) return; // 只讀到被骰掉的卡（動畫中）：不動
+    const t = setTimeout(() => {
+      setCards([]);
+      setHidden(false);
+      setPending(null);
+      picked.current = null;
+      gone.current.clear();
+    }, HOLD_MS);
+    return () => clearTimeout(t);
+  }, [sig]);
+
+  if (!s || !game || !game.gameMode.startsWith("KIWI")) return null;
   const hint = b ? nextSkill(b.skillOrder, b.skillPriority, game.levels, game.me.level) : null;
   const adv = advise(s, game.me, game.enemies, b);
   const phys = Math.round(adv.physical * 100);
-  // 比對的名單：這隻英雄 OP.GG 有資料的海克斯；還沒載到就用全部
-  const ids = b?.augments.length ? b.augments.map((a) => a.id) : Object.keys(s.augments).map(Number);
-  const cards = ocr.length ? matchCards(ocr, ids.map((id) => ({ id, name: s.augments[id]?.name ?? "" }))) : [];
 
   return (
     <>
-      {cards.length > 0 && <AugmentBars s={s} cards={cards} build={b} />}
+      {cards.length > 0 && !hidden && <AugmentBars s={s} cards={cards} skip={gone.current} noBest={pending !== null} build={b} />}
       {hint?.skill && (
         <Panel id="skill" pos={pos.skill} onMove={move} className={hint.pending > 0 ? "ov-skill now" : "ov-skill"}>
           <span>{hint.pending > 0 ? "點" : "下一級點"}</span>

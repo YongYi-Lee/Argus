@@ -79,7 +79,53 @@ export function matchCards(lines: OcrLine[], cands: Candidate[]): Card[] {
     .map((c) => cards.filter((o) => Math.abs(o.top - c.top) < 0.04))
     .sort((a, b) => b.length - a.length)[0];
   if (row.length < 2) return [];
-  return row.sort((a, b) => a.cx - b.cx).slice(0, 4);
+  row.sort((a, b) => a.cx - b.cx);
+  // 卡片很寬，相鄰兩張的卡名至少隔 8% 畫面寬；擠在一起的是聊天、擊殺訊息之類
+  if (row.some((c, i) => i > 0 && c.cx - row[i - 1].cx < 0.08)) return [];
+  return row.slice(0, 4);
+}
+
+/**
+ * 每個卡位分開記：這次讀到的卡蓋掉同一個位置（x 差不到 5% 畫面寬）的舊卡（重骰），
+ * 這次沒讀到的位置保留舊的（滑鼠移上去的那張有金框、動畫，常常讀不到）。
+ */
+export function mergeCards(prev: Card[], next: Card[]): Card[] {
+  const near = (a: Card, b: Card) => Math.abs(a.cx - b.cx) < 0.05;
+  const kept = prev.filter((p) => !next.some((n) => near(n, p) || n.id === p.id));
+  return [...kept, ...next].sort((a, b) => a.cx - b.cx);
+}
+
+/** 卡片間距（佔畫面寬）：相鄰卡名中心距離的中位數，當作卡寬。 */
+export function spacing(cards: Card[]): number {
+  const gaps = cards.slice(1).map((c, i) => c.cx - cards[i].cx).sort((a, b) => a - b);
+  return gaps[Math.floor(gaps.length / 2)] ?? 0.12;
+}
+
+/**
+ * 點的位置（佔畫面比例）在不在某張卡上。卡的範圍用卡名推算：左右各半個卡寬，
+ * 上下從卡名往上一張卡寬、往下一張卡寬（含下面的重骰按鈕），抓寬一點。aspect = 畫面寬 / 高。
+ */
+export function onCard(cards: Card[], x: number, y: number, aspect: number): boolean {
+  return hitCard(cards, x, y, aspect) !== null;
+}
+
+/** 點到哪張卡（沒點到卡回 null）。 */
+export function hitCard(cards: Card[], x: number, y: number, aspect: number): Card | null {
+  if (!cards.length) return null;
+  const d = spacing(cards);
+  const dh = d * aspect; // 卡寬換成佔畫面高的比例
+  return cards.find((c) => Math.abs(x - c.cx) < d * 0.48 && y > c.top - dh && y < c.top + dh) ?? null;
+}
+
+/**
+ * 點的是選卡還是重骰。實測 4K（卡名上緣 0.40、卡寬換算成高 0.34）：重骰按鈕點在 0.71，選卡點在卡面 0.60，
+ * 以卡名往下 0.78 個卡寬（約 0.665）為界。用卡寬換算，不同解析度跟著縮放。
+ */
+export function clickKind(cards: Card[], x: number, y: number, aspect: number): { kind: "pick" | "reroll"; card: Card } | null {
+  const card = hitCard(cards, x, y, aspect);
+  if (!card) return null;
+  const dh = spacing(cards) * aspect;
+  return { kind: y > card.top + dh * 0.78 ? "reroll" : "pick", card };
 }
 
 export interface Rated {
@@ -88,12 +134,19 @@ export interface Rated {
   popular: number;
 }
 
-/** 三張裡推薦哪張：tier 最好（0 = S；5 = 樣本太少當最差），同 tier 看熱門度。沒有資料的不推薦。 */
+/** 排序：tier 最好的在前（0 = S；5 = 樣本太少當最差），同 tier 看熱門度。 */
+const better = (a: Rated, b: Rated) => (a.tier >= 5 ? 9 : a.tier) - (b.tier >= 5 ? 9 : b.tier) || b.popular - a.popular;
+
+/** 每張海克斯在這隻英雄全部海克斯裡排第幾（1 起算），跟 OP.GG 的「x/y」一樣。 */
+export function ranks(rated: Rated[]): Map<number, number> {
+  return new Map([...rated].sort(better).map((a, i) => [a.id, i + 1]));
+}
+
+/** 三張裡推薦哪張：排名最前的那張。沒有資料的不推薦。 */
 export function pick(cards: Card[], rated: Rated[]): number | null {
   const r = new Map(rated.map((a) => [a.id, a]));
   const known = cards.map((c) => r.get(c.id)).filter((a): a is Rated => !!a);
   if (!known.length) return null;
-  const rank = (a: Rated) => (a.tier >= 5 ? 9 : a.tier);
-  known.sort((a, b) => rank(a) - rank(b) || b.popular - a.popular);
+  known.sort(better);
   return known[0].id;
 }

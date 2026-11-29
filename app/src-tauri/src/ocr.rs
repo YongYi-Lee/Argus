@@ -17,16 +17,84 @@ pub struct Line {
     pub h: f64,
 }
 
-/// 截圖範圍（佔遊戲畫面的比例）：選卡在畫面中間，左右留邊、上下避開技能列和頂部計分板。
-const AREA: [f64; 4] = [0.08, 0.12, 0.84, 0.66];
-/// 上次有讀到中文就密一點看（選卡中、重骰會換卡），沒有就鬆一點，省 CPU。
+/// 截圖範圍（佔遊戲畫面的比例 x, y, 寬, 高）：只截卡名那一排。實測 4K 時卡名的上緣在畫面高度 40%、
+/// 行高 1.9%（91 次都一樣），上下各留 10% 給不同解析度的誤差。範圍小 OCR 快，也不會讀進擊殺訊息、聊天、商店。
+const AREA: [f64; 4] = [0.08, 0.30, 0.84, 0.20];
+/// 上次看起來是選卡畫面就密一點看（重骰會換卡），平常鬆一點，省 CPU。
 const FAST: Duration = Duration::from_millis(500);
 const SLOW: Duration = Duration::from_millis(1200);
 
 /// 主迴圈在遊戲是大亂鬥：混亂、覆蓋層顯示中時設 true。
 pub static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// 加速到什麼時候（now_ms）：點了重骰後新卡馬上要讀到，這段時間 BURST 一次。
+static BURST_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const BURST: Duration = Duration::from_millis(100);
+const BURST_MS: f64 = 2500.0;
+
+/// 覆蓋層點了重骰：接下來 BURST_MS 內密集截圖。
+#[tauri::command]
+pub fn ocr_burst() {
+    BURST_UNTIL.store((now_ms() + BURST_MS) as u64, Ordering::Relaxed);
+}
+
+fn bursting() -> bool {
+    now_ms() < BURST_UNTIL.load(Ordering::Relaxed) as f64
+}
+
+/// 選卡只在這些等級出現（實測：開場 3 級、7 級、15 級；11 級照間隔推測）。
+const PICK_LEVELS: [u64; 4] = [3, 7, 11, 15];
+/// 到了選卡等級最多截多久；看到卡時會一直延長，選好卡（覆蓋層通知）就停。
+const SCAN_MS: f64 = 60_000.0;
+const SCAN_EXTEND_MS: f64 = 15_000.0;
+/// 截圖到什麼時候（now_ms）；平常是 0，完全不截。
+static SCAN_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 上次看到的等級；不在遊戲時歸零，下一場（或 Argus 中途打開）第一次看到等級就當作剛升上去。
+static LAST_LEVEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 這次升級有沒有跨過選卡等級。
+pub fn crossed_pick_level(last: u64, now: u64) -> bool {
+    PICK_LEVELS.iter().any(|&l| last < l && l <= now)
+}
+
+/// 主迴圈每秒回報等級（不在遊戲時回報 0）。升到選卡等級就開始截圖。
+pub fn on_level(level: u64) {
+    let last = LAST_LEVEL.swap(level, Ordering::Relaxed);
+    if level == 0 {
+        SCAN_UNTIL.store(0, Ordering::Relaxed);
+    } else if crossed_pick_level(last, level) {
+        extend_scan(SCAN_MS);
+    }
+}
+
+fn extend_scan(ms: f64) {
+    SCAN_UNTIL.fetch_max((now_ms() + ms) as u64, Ordering::Relaxed);
+}
+
+fn scanning() -> bool {
+    now_ms() < SCAN_UNTIL.load(Ordering::Relaxed) as f64 || bursting()
+}
+
+/// 覆蓋層：選好卡了，停止截圖直到下一個選卡等級。
+#[tauri::command]
+pub fn ocr_picked() {
+    SCAN_UNTIL.store(0, Ordering::Relaxed);
+    BURST_UNTIL.store(0, Ordering::Relaxed);
+}
 /// 遊戲畫面在螢幕上的位置（實體像素），主迴圈擺放覆蓋層時更新。
 pub static RECT: std::sync::Mutex<Option<(i32, i32, u32, u32)>> = std::sync::Mutex::new(None);
+
+/// 現在時間（毫秒）。截圖和點擊用同一個時鐘，覆蓋層用來丟掉點擊前截的舊結果。
+pub fn now_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+/// 像不像選卡畫面：至少兩行中文在同一高度（差不到 2%）、左右隔 8% 以上（一排卡名）。
+/// 平常畫面也常讀到中文（英雄頭上的玩家名稱），只看有沒有中文的話整場都會密集截圖。
+fn looks_like_cards(lines: &[Line]) -> bool {
+    lines.iter().enumerate().any(|(i, a)| {
+        lines[i + 1..].iter().any(|b| (a.y - b.y).abs() < 0.02 && ((a.x + a.w / 2.0) - (b.x + b.w / 2.0)).abs() >= 0.08)
+    })
+}
 
 fn cjk_len(s: &str) -> usize {
     s.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count()
@@ -139,8 +207,23 @@ mod win {
     /// 覆蓋視窗不要被截到（Windows 10 2004 以後）。
     pub fn exclude_from_capture(hwnd: isize) {
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        OVERLAY.store(hwnd, std::sync::atomic::Ordering::Relaxed);
         unsafe {
             let _ = SetWindowDisplayAffinity(HWND(hwnd as _), WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+
+    static OVERLAY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+    /// 截圖前再確認遊戲（或覆蓋層）在前景。主迴圈每秒才更新一次，切到別的視窗後那一秒內
+    /// 不確認的話會截到別的程式的畫面。
+    pub fn game_in_front() -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow};
+        use windows::core::{PCWSTR, w};
+        unsafe {
+            let fg = GetForegroundWindow();
+            fg == HWND(OVERLAY.load(std::sync::atomic::Ordering::Relaxed) as _)
+                || FindWindowW(w!("RiotWindowClass"), PCWSTR::null()).is_ok_and(|g| g == fg)
         }
     }
 
@@ -189,8 +272,9 @@ pub fn spawn(app: AppHandle) {
         loop {
             let rect = *RECT.lock().unwrap();
             let busy = match (ACTIVE.load(Ordering::Relaxed), rect) {
-                (true, Some(r)) => {
+                (true, Some(r)) if scanning() && win::game_in_front() => {
                     let start = Instant::now();
+                    let at = now_ms(); // 截圖時間
                     let lines: Vec<Line> = win::lines(&engine, r)
                         .unwrap_or_default()
                         .into_iter()
@@ -199,25 +283,34 @@ pub fn spawn(app: AppHandle) {
                     let ms = crate::perf::ms_since(start);
                     if !lines.is_empty() && last_log.elapsed() >= Duration::from_secs(3) {
                         last_log = Instant::now();
-                        let texts: Vec<&str> = lines.iter().take(12).map(|l| l.text.as_str()).collect();
+                        // 文字加位置（佔畫面比例 x,y,高），之後拿來校準資訊列的位置
+                        let texts: Vec<String> = lines
+                            .iter()
+                            .take(12)
+                            .map(|l| format!("{} @{:.3},{:.3},{:.3}", l.text, l.x + l.w / 2.0, l.y, l.h))
+                            .collect();
                         crate::perf::record("augment_ocr", ms, true, serde_json::json!({ "lines": texts }));
                     }
                     let any = !lines.is_empty();
                     if any || !sent_empty {
-                        let _ = app.emit_to(crate::live::LABEL, "augment-ocr", &lines);
+                        let _ = app.emit_to(crate::live::LABEL, "augment-ocr", serde_json::json!({ "at": at, "lines": &lines }));
                         sent_empty = !any;
                     }
-                    any
+                    let cards = looks_like_cards(&lines); // 像選卡畫面才密集截圖
+                    if cards {
+                        extend_scan(SCAN_EXTEND_MS); // 還在選（慢慢想、重骰）就繼續截
+                    }
+                    cards
                 }
                 _ => {
                     if !sent_empty {
-                        let _ = app.emit_to(crate::live::LABEL, "augment-ocr", Vec::<Line>::new());
+                        let _ = app.emit_to(crate::live::LABEL, "augment-ocr", serde_json::json!({ "at": now_ms(), "lines": [] }));
                         sent_empty = true;
                     }
                     false
                 }
             };
-            std::thread::sleep(if busy { FAST } else { SLOW });
+            std::thread::sleep(if bursting() { BURST } else if busy { FAST } else { SLOW });
         }
     });
     #[cfg(not(windows))]
@@ -264,6 +357,26 @@ mod tests {
         for l in lines.iter().take(20) {
             println!("{:?}", l);
         }
+    }
+
+    #[test]
+    fn pick_levels() {
+        assert!(crossed_pick_level(0, 3)); // 開場
+        assert!(crossed_pick_level(0, 9)); // Argus 中途打開
+        assert!(crossed_pick_level(6, 7));
+        assert!(crossed_pick_level(10, 12)); // 一次升兩級
+        assert!(!crossed_pick_level(7, 8));
+        assert!(!crossed_pick_level(15, 18));
+        assert!(!crossed_pick_level(3, 3));
+    }
+
+    #[test]
+    fn detects_card_row() {
+        let l = |x: f64, y: f64| Line { text: "名稱".into(), x, y, w: 0.04, h: 0.019 };
+        assert!(looks_like_cards(&[l(0.29, 0.40), l(0.48, 0.40), l(0.67, 0.40)]));
+        assert!(!looks_like_cards(&[l(0.40, 0.40)])); // 只有一個玩家名稱
+        assert!(!looks_like_cards(&[l(0.40, 0.40), l(0.42, 0.40)])); // 擠在一起
+        assert!(!looks_like_cards(&[l(0.30, 0.32), l(0.60, 0.45)])); // 不同高度
     }
 
     #[test]

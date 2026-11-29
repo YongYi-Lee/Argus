@@ -512,6 +512,8 @@ pub fn run() {
             set_auto_accept,
             set_overlay,
             live::overlay_regions,
+            ocr::ocr_burst,
+            ocr::ocr_picked,
             perf::perf_log,
             ready_check,
             coverage,

@@ -77,11 +77,20 @@ fn refocus_game(_: isize) {}
 pub fn spawn_hover(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut grab = false;
+        let mut was_down = false;
         loop {
             let geom = *GEOM.lock().unwrap();
             tokio::time::sleep(if geom.is_some() || grab { HOVER_TICK } else { TICK }).await;
             let want = match (geom, cursor()) {
                 (Some(g), Some((cx, cy, down))) => {
+                    // 左鍵剛按下：把位置（佔遊戲畫面比例）告訴覆蓋層，點在海克斯卡上（選卡、重骰）資訊列就馬上收掉
+                    if down && !was_down {
+                        if let Some((gx, gy, gw, gh)) = *crate::ocr::RECT.lock().unwrap() {
+                            let p = [(cx - gx) as f64 / gw as f64, (cy - gy) as f64 / gh as f64, crate::ocr::now_ms()];
+                            let _ = app.emit_to(LABEL, "overlay-click", p);
+                        }
+                    }
+                    was_down = down;
                     let (x, y) = ((cx - g.x) as f64 / g.scale, (cy - g.y) as f64 / g.scale);
                     let over = REGIONS.lock().unwrap().iter().any(|r| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]);
                     over || (grab && down)
@@ -283,6 +292,7 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<AtomicBool>
                     *crate::ocr::RECT.lock().unwrap() = Some((x, y, w, h));
                     let kiwi = d["gameData"]["gameMode"].as_str().is_some_and(|m| m.starts_with("KIWI"));
                     crate::ocr::ACTIVE.store(kiwi, Ordering::Relaxed);
+                    crate::ocr::on_level(d["activePlayer"]["level"].as_u64().unwrap_or(0));
                     let _ = app.emit_to(LABEL, "live-game", d);
                     if !shown {
                         let _ = win.show(); // 穿透與否交給 spawn_hover
@@ -292,6 +302,9 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<AtomicBool>
                 _ => {
                     *GEOM.lock().unwrap() = None;
                     crate::ocr::ACTIVE.store(false, Ordering::Relaxed);
+                    if data.is_none() {
+                        crate::ocr::on_level(0); // 不在遊戲了（切到別的視窗不算，等級照記）
+                    }
                     if shown {
                         let _ = win.hide();
                         let _ = app.emit_to(LABEL, "live-game", Value::Null);

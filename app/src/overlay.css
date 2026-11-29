@@ -139,7 +139,7 @@ img {
 /* 海克斯選卡：每張卡上方一條資訊列（滑鼠穿透，不擋點卡） */
 .ov-aug {
   position: absolute;
-  transform: translate(-50%, -100%);
+  transform: translateX(-50%);
   pointer-events: none;
   box-sizing: border-box;
   display: flex;
@@ -151,6 +151,9 @@ img {
   border-radius: 6px;
   font-size: clamp(11px, 1.25vh, 22px);
   white-space: nowrap;
+}
+.ov-aug small + em {
+  margin-left: 0;
 }
 .ov-aug.best {
   border-color: rgba(229, 182, 76, 0.85);
@@ -180,6 +183,12 @@ img {
   border-radius: 999px;
   background: #1f9d6b;
   color: #fff;
+}
+.ov-aug small {
+  flex: none;
+  margin-left: auto;
+  font-size: 0.82em;
+  color: #9aa4b2;
 }
 .ov-aug em {
   flex: none;
