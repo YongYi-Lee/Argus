@@ -242,7 +242,17 @@ export function Overlay() {
       listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),
       // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
       listen<{ at: number; lines: OcrLine[] }>("augment-ocr", (e) => {
-        if (e.payload.at >= clickedAt.current) setOcr(e.payload.lines);
+        if (e.payload.at < clickedAt.current) return;
+        // 截圖會截到覆蓋層自己的面板（海克斯排名的名稱會被當成卡），中心落在面板裡的文字丟掉
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+        const panels = [...document.querySelectorAll(".ov-panel")].map((el) => el.getBoundingClientRect());
+        const inPanel = (l: OcrLine) => {
+          const x = (l.x + l.w / 2) * W;
+          const y = (l.y + l.h / 2) * H;
+          return panels.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+        };
+        setOcr(e.payload.lines.filter((l) => !inPanel(l)));
       }),
       // 左鍵點卡：點卡面 = 選好了，全部馬上收掉；點下面的重骰 = 只收那一張，等新卡讀到再顯示。點空白處不理會。
       listen<[number, number, number]>("overlay-click", (e) => {
@@ -256,7 +266,7 @@ export function Overlay() {
         if (hit.kind === "pick") {
           picked.current = new Set(now.map((c) => c.id));
           setHidden(true);
-          invoke("ocr_picked").catch(() => {}); // 後端停止截圖，等下一個選卡等級
+          invoke("ocr_picked").catch(() => {}); // 後端停止截圖，按鈕還在（還有得選）才再截
         } else {
           // 卡位記憶留著（間距、點擊範圍才算得對），只是不畫；同位置讀到新卡時 mergeCards 會換掉
           const old = hit.card;

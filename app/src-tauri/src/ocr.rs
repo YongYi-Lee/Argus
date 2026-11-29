@@ -41,66 +41,129 @@ fn bursting() -> bool {
     now_ms() < BURST_UNTIL.load(Ordering::Relaxed) as f64
 }
 
-/// 選卡只在這些等級出現（實測：開場 3 級、7 級、11 級、15 級）。
-/// 18 級：重金屬地圖會多一次「金屬」技能強化（末日金屬、力量金屬等，3 級選完一般海克斯後也會接著出一次）。直播資料分不出是不是重金屬地圖
-/// （gameMode、mapTerrain 都一樣），所以每場都算；一般地圖 18 級沒有選卡，只是多截一陣子、死掉時多截而已。
-const PICK_LEVELS: [u64; 5] = [3, 7, 11, 15, 18];
-/// 升到選卡等級後先截多久（開場在泉水就能選）；之後還沒選的話，等死掉（回泉水才能選）時再截。
-/// 看到卡時會一直延長，選好卡（覆蓋層通知）就停。
-const SCAN_MS: f64 = 60_000.0;
-/// 還沒選的海克斯有幾次：升到選卡等級 +1，選好 -1。不在遊戲時歸零。
-static PENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// 主迴圈回報：自己是不是死了。
-static DEAD: AtomicBool = AtomicBool::new(false);
-const SCAN_EXTEND_MS: f64 = 15_000.0;
-/// 截圖到什麼時候（now_ms）；平常是 0，完全不截。
-static SCAN_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// 上次看到的等級；不在遊戲時歸零，下一場（或 Argus 中途打開）第一次看到等級就當作剛升上去。
-static LAST_LEVEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 什麼時候截圖：有海克斯還沒選時，畫面下方中間會有一顆藍色按鈕（卡片關掉也在、走出泉水也在，
+/// 選完才消失；連續兩次可選時會一直亮著）。什麼時候真的跑 OCR 見 `Scan`。
+/// 找按鈕的範圍（佔遊戲畫面的比例 x, y, 寬, 高）：畫面中間偏下。HUD 縮放會改變大小和位置，所以範圍抓寬一點。
+const BUTTON_AREA: [f64; 4] = [0.30, 0.75, 0.40, 0.25];
+/// 按鈕內的藍色：R 低、G 和 B 高。實測填色從 (24,116,139) 漸層到 (38,221,243)。
+fn is_button_blue(b: u8, g: u8, r: u8) -> bool {
+    r < 90 && g >= 100 && b >= 125 && g as u16 >= r as u16 * 2 && b as u16 + 40 >= g as u16
+}
+/// 按鈕填色（實測）：寬約畫面高度的 21%、高約 5.6%。HUD 縮小時會更小，門檻取一半以下。
+/// 一般畫面的藍色（技能特效、水）很少是這麼寬、這麼多列的實心色塊；誤判也只是多跑幾次 OCR。
+const BUTTON_MIN_RUN: f64 = 0.08;
+const BUTTON_MIN_ROWS: f64 = 0.02;
 
-/// 這次升級跨過幾個選卡等級。Argus 中途打開（last = 0）時前面的大概都選過了，最多算一個。
-pub fn crossed_pick_levels(last: u64, now: u64) -> u64 {
-    let n = PICK_LEVELS.iter().filter(|&&l| last < l && l <= now).count() as u64;
-    if last == 0 { n.min(1) } else { n }
+/// BGRA 影像（w×h）裡有沒有那顆藍按鈕：連續 min_rows 列以上，每列都有一段至少 min_run 寬的藍色。
+/// gh = 遊戲畫面高度（門檻用它算，跟截圖範圍無關）。
+fn has_button(px: &[u8], w: u32, h: u32, gh: u32) -> bool {
+    let min_run = (BUTTON_MIN_RUN * gh as f64) as u32;
+    let min_rows = ((BUTTON_MIN_ROWS * gh as f64) as u32).max(2);
+    let mut rows = 0;
+    for y in 0..h {
+        let row = &px[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+        let (mut run, mut best) = (0, 0);
+        for p in row.chunks_exact(4) {
+            if is_button_blue(p[0], p[1], p[2]) {
+                run += 1;
+                best = best.max(run);
+            } else {
+                run = 0;
+            }
+        }
+        rows = if best >= min_run { rows + 1 } else { 0 };
+        if rows >= min_rows {
+            return true;
+        }
+    }
+    false
 }
 
-/// 主迴圈每秒回報等級和是否死亡（不在遊戲時回報 0）。升到選卡等級就開始截圖。
-pub fn on_level(level: u64, dead: bool) {
-    let last = LAST_LEVEL.swap(level, Ordering::Relaxed);
-    DEAD.store(dead, Ordering::Relaxed);
-    if level == 0 {
-        SCAN_UNTIL.store(0, Ordering::Relaxed);
-        PENDING.store(0, Ordering::Relaxed);
-    } else {
-        let n = crossed_pick_levels(last, level);
-        if n > 0 {
-            PENDING.fetch_add(n, Ordering::Relaxed);
-            extend_scan(SCAN_MS);
+/// 按鈕偶爾被特效擋住一下，這段時間內都算還在。
+const BUTTON_GRACE_MS: f64 = 3000.0;
+/// 開場在泉水，第一次看到按鈕先截這麼久。
+const OPENING_MS: f64 = 60_000.0;
+/// 復活後還在泉水附近、也還能選：按鈕還亮著就再截這麼久。
+const RESPAWN_MS: f64 = 10_000.0;
+/// 選完一排再看多久：重金屬地圖開場、18 級會緊接著出一排「金屬」卡（按鈕會一直亮著）。
+const AFTER_PICK_MS: f64 = 8_000.0;
+/// 看到卡之後延長多久（慢慢想、重骰）。
+const SCAN_EXTEND_MS: f64 = 15_000.0;
+
+/// 什麼時候跑 OCR。按鈕便宜（截一小塊數像素），每輪都看；OCR 貴，只在「有得選」而且「卡可能開著」時跑：
+/// - 有得選 = 按鈕亮著。不是升級給的海克斯（集滿四張卡多給一個）、點卡沒偵測到，都看按鈕就知道，不用推算
+/// - 卡可能開著 = 死掉（選卡畫面會自己跳出來）、開場、剛復活、剛看到卡或剛選完一排
+/// - 在線上按鈕亮著不截：等死掉或回泉水
+#[derive(Default)]
+struct Scan {
+    dead: bool,
+    /// 這場已經開始過開場那段了沒（Argus 中途打開的話，第一次看到按鈕也當開場）。
+    opened: bool,
+    /// 死亡以外，截到什麼時候（now_ms）。
+    until: f64,
+    /// 上次看到按鈕（now_ms）。
+    button_at: Option<f64>,
+}
+
+impl Scan {
+    fn button_visible(&self, now: f64) -> bool {
+        self.button_at.is_some_and(|t| now - t < BUTTON_GRACE_MS)
+    }
+
+    /// 主迴圈每秒回報：在不在遊戲、自己死了沒。
+    fn update(&mut self, in_game: bool, dead: bool, now: f64) {
+        if !in_game {
+            *self = Scan::default();
+            return;
         }
+        if self.dead && !dead {
+            self.until = self.until.max(now + RESPAWN_MS);
+        }
+        self.dead = dead;
+    }
+
+    fn button(&mut self, seen: bool, now: f64) {
+        if !seen {
+            return;
+        }
+        self.button_at = Some(now);
+        if !self.opened {
+            self.opened = true;
+            self.until = self.until.max(now + OPENING_MS);
+        }
+    }
+
+    fn cards_seen(&mut self, now: f64) {
+        self.until = self.until.max(now + SCAN_EXTEND_MS);
+    }
+
+    fn picked(&mut self, now: f64) {
+        self.until = now + AFTER_PICK_MS;
+    }
+
+    fn scanning(&self, now: f64) -> bool {
+        self.button_visible(now) && (self.dead || now < self.until)
     }
 }
 
-fn extend_scan(ms: f64) {
-    SCAN_UNTIL.fetch_max((now_ms() + ms) as u64, Ordering::Relaxed);
+static SCAN: std::sync::Mutex<Scan> = std::sync::Mutex::new(Scan { dead: false, opened: false, until: 0.0, button_at: None });
+
+/// 主迴圈每秒回報（不在遊戲時 in_game = false）。
+pub fn on_game(in_game: bool, dead: bool) {
+    SCAN.lock().unwrap().update(in_game, dead, now_ms());
 }
 
 fn scanning() -> bool {
-    now_ms() < SCAN_UNTIL.load(Ordering::Relaxed) as f64
-        || bursting()
-        || (PENDING.load(Ordering::Relaxed) > 0 && DEAD.load(Ordering::Relaxed))
+    bursting() || SCAN.lock().unwrap().scanning(now_ms())
 }
 
-/// 選好卡後再截多久：重金屬地圖 3 級會連續選兩次（一般海克斯，接著「金屬」技能強化），
-/// 第二排卡緊接著出現，馬上停的話就漏掉了。看到卡時 looks_like_cards 會再延長。
-const AFTER_PICK_MS: f64 = 8_000.0;
-
-/// 覆蓋層：選好卡了，再截一小段（接著出現的下一排卡）就停；還有沒選的（一次跨兩個選卡等級）就等下次死掉再截。
+/// 覆蓋層：選好卡了。按鈕還亮著（還有一排）就再看 AFTER_PICK_MS。
 #[tauri::command]
 pub fn ocr_picked() {
-    let _ = PENDING.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
-    SCAN_UNTIL.store((now_ms() + AFTER_PICK_MS) as u64, Ordering::Relaxed);
+    SCAN.lock().unwrap().picked(now_ms());
     BURST_UNTIL.store(0, Ordering::Relaxed);
 }
+
 /// 遊戲畫面在螢幕上的位置（實體像素），主迴圈擺放覆蓋層時更新。
 pub static RECT: std::sync::Mutex<Option<(i32, i32, u32, u32)>> = std::sync::Mutex::new(None);
 
@@ -248,6 +311,16 @@ mod win {
         }
     }
 
+    /// 截畫面下方中間那一塊，看有沒有「還沒選海克斯」的藍按鈕。
+    pub fn button(rect: (i32, i32, u32, u32)) -> Option<bool> {
+        let (gx, gy, gw, gh) = rect;
+        let a = super::BUTTON_AREA;
+        let (cx, cy) = (gx + (a[0] * gw as f64) as i32, gy + (a[1] * gh as f64) as i32);
+        let (cw, ch) = ((a[2] * gw as f64) as u32, (a[3] * gh as f64) as u32);
+        let px = capture(cx, cy, cw, ch)?;
+        Some(super::has_button(&px, cw, ch, gh))
+    }
+
     pub fn lines(engine: &OcrEngine, rect: (i32, i32, u32, u32)) -> Option<Vec<Line>> {
         let (gx, gy, gw, gh) = rect;
         let a = super::AREA;
@@ -290,9 +363,23 @@ pub fn spawn(app: AppHandle) {
         };
         let mut sent_empty = true;
         let mut last_log = Instant::now() - Duration::from_secs(60);
+        let mut button_was = false;
         loop {
             let rect = *RECT.lock().unwrap();
-            let busy = match (ACTIVE.load(Ordering::Relaxed), rect) {
+            let active = ACTIVE.load(Ordering::Relaxed);
+            if let (true, Some(r)) = (active, rect)
+                && win::game_in_front()
+            {
+                let start = Instant::now();
+                let seen = win::button(r).unwrap_or(false);
+                SCAN.lock().unwrap().button(seen, now_ms());
+                if seen != button_was {
+                    button_was = seen;
+                    // 按鈕出現/消失記一筆，對照實際有沒有選卡，確認偵測準不準
+                    crate::perf::record("augment_button", crate::perf::ms_since(start), true, serde_json::json!({ "visible": seen }));
+                }
+            }
+            let busy = match (active, rect) {
                 (true, Some(r)) if scanning() && win::game_in_front() => {
                     let start = Instant::now();
                     let at = now_ms(); // 截圖時間
@@ -319,7 +406,7 @@ pub fn spawn(app: AppHandle) {
                     }
                     let cards = looks_like_cards(&lines); // 像選卡畫面才密集截圖
                     if cards {
-                        extend_scan(SCAN_EXTEND_MS); // 還在選（慢慢想、重骰）就繼續截
+                        SCAN.lock().unwrap().cards_seen(now_ms()); // 還在選（慢慢想、重骰）就繼續截
                     }
                     cards
                 }
@@ -380,18 +467,113 @@ mod tests {
         }
     }
 
+    /// 手動驗證按鈕偵測：BUTTON_RAW=<BGRA 原始檔> BUTTON_SIZE=1500x1072，cargo test button_raw -- --ignored --nocapture
     #[test]
-    fn pick_levels() {
-        assert_eq!(crossed_pick_levels(0, 3), 1); // 開場
-        assert_eq!(crossed_pick_levels(0, 9), 1); // Argus 中途打開：前面的大概選過了
-        assert_eq!(crossed_pick_levels(6, 7), 1);
-        assert_eq!(crossed_pick_levels(10, 12), 1); // 一次升兩級
-        assert_eq!(crossed_pick_levels(6, 11), 2); // 跨過兩個選卡等級都沒死
-        assert_eq!(crossed_pick_levels(7, 8), 0);
-        assert_eq!(crossed_pick_levels(15, 17), 0);
-        assert_eq!(crossed_pick_levels(17, 18), 1); // 重金屬地圖的技能強化
-        assert_eq!(crossed_pick_levels(18, 19), 0);
-        assert_eq!(crossed_pick_levels(3, 3), 0);
+    #[ignore]
+    fn button_raw() {
+        let px = std::fs::read(std::env::var("BUTTON_RAW").unwrap()).unwrap();
+        let size = std::env::var("BUTTON_SIZE").unwrap();
+        let (w, h) = size.split_once('x').unwrap();
+        let (w, h): (u32, u32) = (w.parse().unwrap(), h.parse().unwrap());
+        println!("整張：{}", has_button(&px, w, h, h));
+    }
+
+    /// 合成 w×h 的 BGRA：底色深藍灰，(x0,y0) 起畫 bw×bh 的按鈕藍。
+    fn image(w: u32, h: u32, rect: Option<(u32, u32, u32, u32)>, color: [u8; 3]) -> Vec<u8> {
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let inside = rect.is_some_and(|(x0, y0, bw, bh)| x >= x0 && x < x0 + bw && y >= y0 && y < y0 + bh);
+                let [b, g, r] = if inside { color } else { [97, 79, 66] };
+                px.extend_from_slice(&[b, g, r, 255]);
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn button_colors() {
+        assert!(is_button_blue(139, 116, 24)); // 填色暗的一端（BGR）
+        assert!(is_button_blue(243, 221, 38)); // 亮的一端
+        assert!(is_button_blue(208, 168, 79)); // 上緣
+        assert!(!is_button_blue(97, 79, 66)); // 地圖的深藍灰
+        assert!(!is_button_blue(150, 88, 69)); // 偏紫的地面
+        assert!(!is_button_blue(221, 234, 217)); // 白色邊框
+        assert!(!is_button_blue(109, 163, 184)); // 金色外框
+        assert!(!is_button_blue(130, 200, 60)); // 綠色
+    }
+
+    #[test]
+    fn detects_button() {
+        let blue = [200, 170, 35];
+        // 1080p 的截圖範圍 768×270：按鈕 228×60
+        assert!(has_button(&image(768, 270, Some((270, 150, 228, 60)), blue), 768, 270, 1080));
+        // HUD 縮小一半也要抓得到
+        assert!(has_button(&image(768, 270, Some((270, 150, 114, 30)), blue), 768, 270, 1080));
+        assert!(!has_button(&image(768, 270, None, blue), 768, 270, 1080));
+        // 細長的藍線（技能特效之類）不算
+        assert!(!has_button(&image(768, 270, Some((100, 100, 500, 10)), blue), 768, 270, 1080));
+        // 小藍點不算
+        assert!(!has_button(&image(768, 270, Some((100, 100, 40, 40)), blue), 768, 270, 1080));
+    }
+
+    /// 一場的時間軸：秒 → 毫秒。
+    const S: f64 = 1000.0;
+
+    #[test]
+    fn opening_scans_until_picked() {
+        let mut s = Scan::default();
+        s.update(true, false, 0.0);
+        assert!(!s.scanning(1.0 * S)); // 還沒有按鈕
+        s.button(true, 2.0 * S); // 3 級，按鈕出現
+        assert!(s.scanning(3.0 * S));
+        s.picked(10.0 * S);
+        s.button(true, 11.0 * S); // 重金屬地圖：還有一排金屬卡
+        assert!(s.scanning(12.0 * S));
+        s.picked(15.0 * S);
+        assert!(!s.scanning(20.0 * S)); // 按鈕消失
+    }
+
+    #[test]
+    fn lane_waits_for_death() {
+        let mut s = Scan::default();
+        s.update(true, false, 0.0);
+        s.button(true, 1.0 * S);
+        s.picked(5.0 * S);
+        // 7 級在線上：按鈕亮著也不截
+        for t in 100..130 {
+            s.button(true, t as f64 * S);
+            assert!(!s.scanning(t as f64 * S + 1.0));
+        }
+        s.update(true, true, 130.0 * S); // 死了
+        assert!(s.scanning(130.5 * S));
+        s.update(true, false, 160.0 * S); // 沒選就復活：再看一陣子
+        s.button(true, 164.0 * S);
+        assert!(s.scanning(165.0 * S));
+        s.button(true, 175.0 * S);
+        assert!(!s.scanning(175.0 * S)); // 走出泉水了
+    }
+
+    #[test]
+    fn death_without_button_skips() {
+        let mut s = Scan::default();
+        s.update(true, false, 0.0);
+        s.button(true, 1.0 * S);
+        s.picked(5.0 * S);
+        s.update(true, true, 100.0 * S); // 死了但沒得選
+        assert!(!s.scanning(101.0 * S));
+    }
+
+    #[test]
+    fn cards_extend_and_reset_between_games() {
+        let mut s = Scan::default();
+        s.update(true, false, 0.0);
+        s.button(true, 0.0);
+        s.cards_seen(55.0 * S); // 開場慢慢想
+        s.button(true, 65.0 * S);
+        assert!(s.scanning(65.0 * S));
+        s.update(false, false, 100.0 * S); // 下一場
+        assert!(!s.opened && s.button_at.is_none());
     }
 
     #[test]

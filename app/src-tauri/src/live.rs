@@ -274,6 +274,7 @@ impl PollStats {
     }
 }
 
+
 /// 自己是不是死了：activePlayer 沒有這個欄位，要用 riotId 到 allPlayers 找自己。
 fn is_dead(d: &Value) -> bool {
     let me = &d["activePlayer"]["riotId"];
@@ -326,7 +327,7 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<Flags>, dat
                     let kiwi = d["gameData"]["gameMode"].as_str().is_some_and(|m| m.starts_with("KIWI"));
                     // 海克斯資訊列關掉就不截圖辨識
                     crate::ocr::ACTIVE.store(kiwi && enabled.augment.load(Ordering::Relaxed), Ordering::Relaxed);
-                    crate::ocr::on_level(d["activePlayer"]["level"].as_u64().unwrap_or(0), is_dead(d));
+                    crate::ocr::on_game(true, is_dead(d));
                     let _ = app.emit_to(LABEL, "live-game", d);
                     if !shown {
                         let _ = win.show(); // 穿透與否交給 spawn_hover
@@ -337,7 +338,7 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<Flags>, dat
                     *GEOM.lock().unwrap() = None;
                     crate::ocr::ACTIVE.store(false, Ordering::Relaxed);
                     if data.is_none() {
-                        crate::ocr::on_level(0, false); // 不在遊戲了（切到別的視窗不算，等級照記）
+                        crate::ocr::on_game(false, false); // 不在遊戲了（切到別的視窗不算）
                     }
                     if shown {
                         let _ = win.hide();
