@@ -25,15 +25,22 @@ export interface Card {
 
 export const norm = (s: string) => s.normalize("NFKC").replace(/[\s\p{P}\p{S}]/gu, "");
 
+/**
+ * 編輯距離（a 是 OCR 讀到的，b 是名稱）。除了一般的增、刪、改，另外把「a 的兩個字對到 b 的一個字」
+ * 算一個錯：OCR 常把左右結構的字拆成兩半，例如「線」讀成「糹泉」。
+ */
 function distance(a: string, b: string): number {
   const A = [...a];
   const B = [...b];
+  let prev2: number[] | null = null;
   let prev = Array.from({ length: B.length + 1 }, (_, i) => i);
   for (let i = 1; i <= A.length; i++) {
     const cur = [i];
     for (let j = 1; j <= B.length; j++) {
       cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (A[i - 1] === B[j - 1] ? 0 : 1));
+      if (prev2) cur[j] = Math.min(cur[j], prev2[j - 1] + 1);
     }
+    prev2 = prev;
     prev = cur;
   }
   return prev[B.length];

@@ -137,6 +137,8 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("overlay.html".into()))
         .title("Argus Overlay")
         .transparent(true)
+        // WebView2 預設底色是白的，網頁還沒畫出來前那一下會閃白；設成全透明
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .decorations(false)
         .shadow(false)
         .always_on_top(true)

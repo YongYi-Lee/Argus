@@ -41,8 +41,10 @@ fn bursting() -> bool {
     now_ms() < BURST_UNTIL.load(Ordering::Relaxed) as f64
 }
 
-/// 選卡只在這些等級出現（實測：開場 3 級、7 級、15 級；11 級照間隔推測）。
-const PICK_LEVELS: [u64; 4] = [3, 7, 11, 15];
+/// 選卡只在這些等級出現（實測：開場 3 級、7 級、11 級、15 級）。
+/// 18 級：重金屬地圖會多一次「金屬」技能強化（末日金屬、力量金屬等，3 級選完一般海克斯後也會接著出一次）。直播資料分不出是不是重金屬地圖
+/// （gameMode、mapTerrain 都一樣），所以每場都算；一般地圖 18 級沒有選卡，只是多截一陣子、死掉時多截而已。
+const PICK_LEVELS: [u64; 5] = [3, 7, 11, 15, 18];
 /// 升到選卡等級後先截多久（開場在泉水就能選）；之後還沒選的話，等死掉（回泉水才能選）時再截。
 /// 看到卡時會一直延長，選好卡（覆蓋層通知）就停。
 const SCAN_MS: f64 = 60_000.0;
@@ -88,11 +90,15 @@ fn scanning() -> bool {
         || (PENDING.load(Ordering::Relaxed) > 0 && DEAD.load(Ordering::Relaxed))
 }
 
-/// 覆蓋層：選好卡了，停止截圖；還有沒選的（一次跨兩個選卡等級）就等下次死掉再截。
+/// 選好卡後再截多久：重金屬地圖 3 級會連續選兩次（一般海克斯，接著「金屬」技能強化），
+/// 第二排卡緊接著出現，馬上停的話就漏掉了。看到卡時 looks_like_cards 會再延長。
+const AFTER_PICK_MS: f64 = 8_000.0;
+
+/// 覆蓋層：選好卡了，再截一小段（接著出現的下一排卡）就停；還有沒選的（一次跨兩個選卡等級）就等下次死掉再截。
 #[tauri::command]
 pub fn ocr_picked() {
     let _ = PENDING.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
-    SCAN_UNTIL.store(0, Ordering::Relaxed);
+    SCAN_UNTIL.store((now_ms() + AFTER_PICK_MS) as u64, Ordering::Relaxed);
     BURST_UNTIL.store(0, Ordering::Relaxed);
 }
 /// 遊戲畫面在螢幕上的位置（實體像素），主迴圈擺放覆蓋層時更新。
@@ -382,7 +388,9 @@ mod tests {
         assert_eq!(crossed_pick_levels(10, 12), 1); // 一次升兩級
         assert_eq!(crossed_pick_levels(6, 11), 2); // 跨過兩個選卡等級都沒死
         assert_eq!(crossed_pick_levels(7, 8), 0);
-        assert_eq!(crossed_pick_levels(15, 18), 0);
+        assert_eq!(crossed_pick_levels(15, 17), 0);
+        assert_eq!(crossed_pick_levels(17, 18), 1); // 重金屬地圖的技能強化
+        assert_eq!(crossed_pick_levels(18, 19), 0);
         assert_eq!(crossed_pick_levels(3, 3), 0);
     }
 

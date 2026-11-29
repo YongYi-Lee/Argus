@@ -21,6 +21,8 @@ describe("augmentMatch", () => {
     expect(score("造成傷時回主命佰", "吸血鬼")).toBeNull();
     expect(score("回複", "回復")).toBeNull(); // 兩個字只認完全一樣
     expect(score("回復", "回復")).toBe(0);
+    // OCR 把「線」拆成「糹泉」（實際遇到）
+    expect(score(norm("穿 針 引 糹 泉"), "穿針引線")).toBe(1);
   });
 
   it("finds a row of cards left to right", () => {
