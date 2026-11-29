@@ -230,6 +230,8 @@ export function Overlay() {
   const [hidden, setHidden] = useState(false);
   const latest = useRef<Card[]>([]); // 最近一次 OCR 比對到的卡（沒過濾被骰掉的）
   cardsRef.current = cards;
+  const sRef = useRef(s); // 事件 listener 只在掛載時建一次，用 ref 拿最新的靜態資料
+  sRef.current = s;
   /** 各部分的開關（主頁設定），改了後端會送 overlay-settings 過來。 */
   const [show, setShow] = useState<OverlaySettings>({ overlayAugment: true, overlaySkill: true, overlayBuild: true, overlayRank: true });
 
@@ -266,7 +268,9 @@ export function Overlay() {
         if (hit.kind === "pick") {
           picked.current = new Set(now.map((c) => c.id));
           setHidden(true);
-          invoke("ocr_picked").catch(() => {}); // 後端停止截圖，按鈕還在（還有得選）才再截
+          // 後端停止截圖，等下一次。金屬卡（重金屬地圖的技能強化，圖示都是 Pentakill）讓後端知道 18 級還有一次
+          const metal = now.some((c) => sRef.current?.augments[c.id]?.icon.includes("/Pentakill_") ?? false);
+          invoke("ocr_picked", { metal }).catch(() => {});
         } else {
           // 卡位記憶留著（間距、點擊範圍才算得對），只是不畫；同位置讀到新卡時 mergeCards 會換掉
           const old = hit.card;
