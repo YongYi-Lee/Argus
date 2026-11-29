@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupTeam, myParty, toCurrentGame, type RosterPlayer } from "./premade";
+import { groupTeam, isMayhem, myChampion, myParty, toCurrentGame, type RosterPlayer } from "./premade";
 
 const p = (puuid: string, partyId: string | null): RosterPlayer => ({ puuid, championId: 1, name: puuid, partyId, raw: {} });
 
@@ -57,5 +57,14 @@ describe("toCurrentGame", () => {
 
   it("沒有對手資料時（選角階段）只顯示我方", () => {
     expect(toCurrentGame({ ...raw, teamTwo: [] }).teams).toHaveLength(1);
+  });
+
+  it("找出我的英雄、判斷大混亂", () => {
+    const g = toCurrentGame(raw);
+    expect(myChampion(g, "friend")).toBe(103);
+    expect(myChampion(g, "nobody")).toBe(0);
+    expect(isMayhem(g)).toBe(true);
+    expect(isMayhem(toCurrentGame({ ...raw, queueId: 2450, gameMode: "KIWI_JADE" }))).toBe(true);
+    expect(isMayhem(toCurrentGame({ ...raw, queueId: 450, gameMode: "ARAM" }))).toBe(false);
   });
 });

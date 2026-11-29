@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { listen } from "@tauri-apps/api/event";
 import { api, type MayhemBuild, type MayhemList, type StatRow } from "../api";
@@ -145,7 +145,7 @@ function Detail({ s, champ, build, onRefresh }: { s: StaticData; champ: { id: nu
   );
 }
 
-export function Mayhem({ s }: { s: StaticData }) {
+export function Mayhem({ s, focus }: { s: StaticData; focus?: { id: number; n: number } | null }) {
   const [list, setList] = useState<MayhemList | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [sel, setSel] = useState<string | null>(null);
@@ -187,6 +187,18 @@ export function Mayhem({ s }: { s: StaticData }) {
     return () => void un.then((f) => f());
   }, []);
 
+  // 對局中選的英雄：清掉搜尋、選起來、捲到清單裡看得到的地方
+  // （每次通知只套一次，背景更新清單時不會蓋掉使用者自己點的英雄）
+  const applied = useRef(0);
+  useEffect(() => {
+    const c = focus && focus.n !== applied.current && list?.champions.find((x) => x.id === focus.id);
+    if (!c) return;
+    applied.current = focus.n;
+    setQ("");
+    setSel(c.key);
+    requestAnimationFrame(() => document.querySelector(`[data-mh="${c.key}"]`)?.scrollIntoView({ block: "nearest" }));
+  }, [focus, list]);
+
   const champs = useMemo(
     () => (list?.champions ?? []).filter((c) => !q || champName(s, c.id).includes(q) || c.key.includes(q.toLowerCase())),
     [list, q, s],
@@ -210,7 +222,7 @@ export function Mayhem({ s }: { s: StaticData }) {
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜尋英雄" />
             <div className="mh-rows">
               {champs.map((c) => (
-                <button key={c.key} className={c.key === sel ? "mh-row on" : "mh-row"} onClick={() => setSel(c.key)}>
+                <button key={c.key} data-mh={c.key} className={c.key === sel ? "mh-row on" : "mh-row"} onClick={() => setSel(c.key)}>
                   <span className="mh-rank">{c.rank}</span>
                   <Champ s={s} id={c.id} size={28} />
                   <span className="mh-name">{champName(s, c.id)}</span>

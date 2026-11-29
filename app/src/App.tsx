@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { action, invoke } from "./lib/perf";
 import { api, type Status, type Summoner } from "./api";
 import { setClientNames, type ClientNames } from "./lib/format";
 import { loadStatic, type StaticData } from "./lib/static";
@@ -70,9 +70,13 @@ export default function App() {
   // 開過的頁面就留著不卸載，切回來不用重載、捲動位置也還在
   const [visited, setVisited] = useState<Set<Page>>(() => new Set(["matches"]));
   const go = (p: Page) => {
+    action("page", { page: p });
     setPage(p);
     setVisited((v) => (v.has(p) ? v : new Set(v).add(p)));
   };
+
+  // 大混亂對局裡我的英雄：自動切到大混亂出裝並選好那隻（n 讓同一隻再選一次也會觸發）
+  const [mayhemFocus, setMayhemFocus] = useState<{ id: number; n: number } | null>(null);
 
   const people = usePeople(me?.puuid, visited.has("duo") || visited.has("met"));
 
@@ -129,7 +133,17 @@ export default function App() {
         </form>
       </header>
       <AutoAccept />
-      {s && <CurrentGame s={s} me={me?.puuid} onOpen={open} />}
+      {s && (
+        <CurrentGame
+          s={s}
+          me={me?.puuid}
+          onOpen={open}
+          onMayhemChampion={(id) => {
+            setMayhemFocus({ id, n: Date.now() });
+            go("mayhem");
+          }}
+        />
+      )}
       {lookupError && <p className="error">{lookupError}</p>}
       {staticError && <p className="error">圖示資料載入失敗：{staticError}</p>}
       {!s && !staticError && <p className="sub">載入圖示資料中…</p>}
@@ -181,7 +195,7 @@ export default function App() {
 
       {s && visited.has("mayhem") && (
         <div hidden={page !== "mayhem"}>
-          <Mayhem s={s} />
+          <Mayhem s={s} focus={mayhemFocus} />
         </div>
       )}
     </main>

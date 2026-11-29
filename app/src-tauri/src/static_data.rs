@@ -41,12 +41,19 @@ pub fn compact(version: &str, champ: &Value, item: &Value, runes: &Value, spell:
     for c in champ["data"].as_object().into_iter().flat_map(|m| m.values()) {
         champions.insert(
             c["key"].as_str().unwrap_or_default().to_owned(),
-            json!({"id": c["id"], "name": c["name"], "tags": c["tags"]}),
+            // info：官方 0–10 的物理（attack）、魔法（magic）傷害評分，出裝分析用來猜傷害類型
+            json!({"id": c["id"], "name": c["name"], "tags": c["tags"],
+                   "attack": c["info"]["attack"], "magic": c["info"]["magic"]}),
         );
     }
     let mut items = Map::new();
     for (id, it) in item["data"].as_object().into_iter().flatten() {
-        items.insert(id.clone(), json!({"name": it["name"], "tags": it["tags"], "gold": it["gold"]["total"], "into": it.get("into").is_some()}));
+        let stat = |k: &str| it["stats"][k].as_f64().unwrap_or(0.0);
+        items.insert(id.clone(), json!({"name": it["name"], "tags": it["tags"], "gold": it["gold"]["total"], "into": it.get("into").is_some(),
+            "ad": stat("FlatPhysicalDamageMod"), "ap": stat("FlatMagicDamageMod"),
+            "armor": stat("FlatArmorMod"), "mr": stat("FlatSpellBlockMod"), "hp": stat("FlatHPPoolMod"),
+            // 地圖 12 = 咆嘯深淵（大亂鬥系列），有些裝備在那裡買不到
+            "aram": it["maps"]["12"].as_bool().unwrap_or(true)}));
     }
     let (mut perks, mut styles) = (Map::new(), Map::new());
     for style in runes.as_array().into_iter().flatten() {
@@ -94,15 +101,21 @@ mod tests {
 
     #[test]
     fn compacts_each_table() {
-        let champ = json!({"data": {"Ahri": {"key": "103", "id": "Ahri", "name": "阿璃", "tags": ["Mage"]}}});
-        let item = json!({"data": {"1001": {"name": "鞋子", "tags": ["Boots"], "gold": {"total": 300}, "into": [3006]}}});
+        let champ = json!({"data": {"Ahri": {"key": "103", "id": "Ahri", "name": "阿璃", "tags": ["Mage"], "info": {"attack": 3, "magic": 8}}}});
+        let item = json!({"data": {"1001": {"name": "鞋子", "tags": ["Boots"], "gold": {"total": 300}, "into": [3006]},
+                                   "1029": {"name": "布甲", "tags": ["Armor"], "gold": {"total": 300}, "stats": {"FlatArmorMod": 15}, "maps": {"12": false}}}});
         let runes = json!([{"id": 8100, "name": "主宰", "icon": "s.png",
             "slots": [{"runes": [{"id": 8112, "name": "電刑", "icon": "e.png"}]}]}]);
         let spell = json!({"data": {"SummonerFlash": {"key": "4", "id": "SummonerFlash", "name": "閃現"}}});
         let aug = json!([{"id": 1, "nameTRA": "", "simpleNameTRA": "簡名", "rarity": "kGold", "augmentSmallIconPath": "/a.png"}]);
         let c = compact("16.23.1", &champ, &item, &runes, &spell, &aug);
         assert_eq!(c["champions"]["103"]["id"], "Ahri");
+        assert_eq!(c["champions"]["103"]["magic"], 8);
         assert_eq!(c["items"]["1001"]["into"], true);
+        assert_eq!(c["items"]["1029"]["armor"], 15.0);
+        assert_eq!(c["items"]["1001"]["armor"], 0.0);
+        assert_eq!(c["items"]["1001"]["aram"], true);
+        assert_eq!(c["items"]["1029"]["aram"], false);
         assert_eq!(c["perks"]["8112"]["style"], 8100);
         assert_eq!(c["styles"]["8100"]["name"], "主宰");
         assert_eq!(c["spells"]["4"]["id"], "SummonerFlash");

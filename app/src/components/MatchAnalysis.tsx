@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/perf";
 import type { Match, RawGame } from "../lib/match";
 import { CURVES, buildOrder, fullStats, keyEvents, teamCurve, type CurveMetric, type EventKind } from "../lib/timeline";
 import { champName, itemName, type StaticData } from "../lib/static";

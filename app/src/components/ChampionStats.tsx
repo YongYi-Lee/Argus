@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { toMatch, type RawGame } from "../lib/match";
+import { invoke, measure } from "../lib/perf";
+import { toMatch, type Match, type RawGame } from "../lib/match";
 import type { Baseline } from "../lib/blame";
 import {
   augmentTable,
@@ -71,26 +71,31 @@ export function ChampionStats({ puuid, queues, s, bases, version }: {
   bases?: Map<number, Baseline>;
   version?: number;
 }) {
-  // 全部模式只抓一次、戰犯分數一起算好留著；換篩選只在記憶體裡過濾，不用重算。
-  const [all, setAll] = useState<MyGame[] | null>(null);
+  // 全部模式只抓一次留著；換篩選只在記憶體裡過濾。戰犯基準晚到只重算分數，不重抓對局。
+  const [raw, setRaw] = useState<Match[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>("games");
   const [open, setOpen] = useState<number | null>(null);
 
   useEffect(() => {
-    setAll(null);
+    setRaw(null);
   }, [puuid]);
 
-  // 有新對局時在背景重算，算好前畫面先留著舊的
+  // 有新對局時在背景重抓，抓好前畫面先留著舊的
   useEffect(() => {
     let stale = false;
     invoke<RawGame[]>("compact_games", { puuid, queues: [] })
-      .then((rows) => !stale && (setAll(myGames(rows.map(toMatch), puuid, s, bases)), setError(null)))
+      .then((rows) => !stale && (setRaw(rows.map(toMatch)), setError(null)))
       .catch((e) => !stale && setError(String(e)));
     return () => {
       stale = true;
     };
-  }, [puuid, s, bases, version]);
+  }, [puuid, version]);
+
+  const all = useMemo<MyGame[] | null>(
+    () => (raw ? measure("myGames", () => myGames(raw, puuid, s, bases), { games: raw.length }) : null),
+    [raw, puuid, s, bases],
+  );
 
   const games = useMemo(() => {
     if (!all || !queues.length) return all;

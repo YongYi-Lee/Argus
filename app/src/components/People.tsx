@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/perf";
 import { api, type Person, type Summoner } from "../api";
 import type { Encounter } from "../lib/encounters";
 import { DUO_MIN, duoList, metList, type PeopleSort } from "../lib/people";

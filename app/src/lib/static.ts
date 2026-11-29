@@ -1,12 +1,17 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./perf";
 
 const CDN = "https://ddragon.leagueoflegends.com";
 const CDRAGON = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global";
 
 export interface StaticData {
   version: string;
-  champions: Record<string, { id: string; name: string; tags: string[] }>;
-  items: Record<string, { name: string; tags: string[]; gold: number; into: boolean }>;
+  /** attack、magic：官方 0–10 的物理、魔法傷害評分。 */
+  champions: Record<string, { id: string; name: string; tags: string[]; attack?: number; magic?: number }>;
+  /** ad、ap、armor、mr、hp：裝備給的固定數值；aram：咆嘯深淵買得到。 */
+  items: Record<string, {
+    name: string; tags: string[]; gold: number; into: boolean;
+    ad?: number; ap?: number; armor?: number; mr?: number; hp?: number; aram?: boolean;
+  }>;
   perks: Record<string, { name: string; icon: string; style: number }>;
   styles: Record<string, { name: string; icon: string }>;
   spells: Record<string, { id: string; name: string }>;

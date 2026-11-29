@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, measure } from "../lib/perf";
 import type { Match, Participant, RawGame } from "../lib/match";
 import { computeTags, type Tag } from "../lib/tags";
 import { ago, mapName, mmss, pct, queueName, short } from "../lib/format";
@@ -173,7 +173,10 @@ export function MatchCard({ m, s, me, onOpen, bases }: {
     if (m.gameMode !== "CLASSIC") return;
     invoke<RawGame>("timeline", { matchId: m.matchId }).then(setTimeline).catch(() => {});
   }, [m.gameMode, m.matchId]);
-  const scores = useMemo(() => new Map(blame(m, bases, timeline).map((r) => [r.participantId, r])), [m, bases, timeline]);
+  const scores = useMemo(
+    () => measure("blame", () => new Map(blame(m, bases, timeline).map((r) => [r.participantId, r])), { timeline: Boolean(timeline), base: Boolean(bases) }),
+    [m, bases, timeline],
+  );
   if (!p) return null;
   const team = m.teamMap[p.teamKey];
   const cls = resultClass(p, m);

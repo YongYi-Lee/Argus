@@ -1,0 +1,201 @@
+/* 覆蓋視窗是透明的，只有面板本身有底色。字級跟著遊戲視窗高度縮放。 */
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+html {
+  font-size: clamp(11px, 1.35vh, 18px);
+  font-family: "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif;
+  color: #e8e6e3;
+}
+img {
+  display: block;
+}
+
+/* 面板隨時可拖：滑鼠移上去顯示可拖曳，拖曳中加框 */
+.ov-panel {
+  cursor: grab;
+  transition: outline-color 0.15s;
+  outline: 2px dashed transparent;
+  outline-offset: 3px;
+}
+.ov-panel:hover {
+  outline-color: rgba(229, 182, 76, 0.5);
+}
+.ov-panel.dragging {
+  cursor: grabbing;
+  outline-color: #e5b64c;
+}
+
+.ov-skill {
+  position: absolute;
+  left: 50%;
+  bottom: 17vh;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.8rem;
+  border-radius: 999px;
+  background: rgba(10, 14, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  opacity: 0.75;
+}
+.ov-skill b {
+  display: inline-grid;
+  place-items: center;
+  width: 1.8rem;
+  height: 1.8rem;
+  border-radius: 6px;
+  font-size: 1.2rem;
+  background: #2b3340;
+}
+.ov-skill small {
+  color: #9aa4b2;
+}
+.ov-skill.now {
+  opacity: 1;
+  border-color: #e5b64c;
+  box-shadow: 0 0 12px rgba(229, 182, 76, 0.55);
+  animation: ov-pulse 1.4s ease-in-out infinite;
+}
+.ov-skill.now b {
+  background: #e5b64c;
+  color: #1b1405;
+}
+@keyframes ov-pulse {
+  50% {
+    box-shadow: 0 0 2px rgba(229, 182, 76, 0.2);
+  }
+}
+
+.ov-build {
+  position: absolute;
+  right: 0.8vw;
+  top: 26vh;
+  width: clamp(200px, 16vw, 320px);
+  padding: 0.6rem 0.7rem;
+  border-radius: 8px;
+  background: rgba(10, 14, 20, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.ov-build h4 {
+  margin: 0.6rem 0 0.3rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #9aa4b2;
+}
+.ov-dmg span,
+.ov-dmg small {
+  font-size: 0.85rem;
+  color: #9aa4b2;
+}
+.ov-bar {
+  display: flex;
+  height: 0.45rem;
+  margin: 0.25rem 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #2b3340;
+}
+.ov-bar .ad {
+  background: #e07a4f;
+}
+.ov-bar .ap {
+  background: #5b8def;
+}
+.ov-tip {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.3rem 0;
+}
+.ov-tip img {
+  border-radius: 4px;
+}
+.ov-tip div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ov-tip b {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.ov-tip.big b {
+  font-size: 1.05rem;
+}
+.ov-tip span {
+  font-size: 0.8rem;
+  color: #9aa4b2;
+}
+
+/* 海克斯選卡：每張卡上方一條資訊列（滑鼠穿透，不擋點卡） */
+.ov-aug {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  padding: 0.35em 0.5em;
+  background: rgba(14, 16, 24, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  font-size: clamp(11px, 1.25vh, 22px);
+  white-space: nowrap;
+}
+.ov-aug.best {
+  border-color: rgba(229, 182, 76, 0.85);
+  box-shadow: 0 0 10px rgba(229, 182, 76, 0.35);
+}
+.ov-aug-icon {
+  flex: none;
+  border: 1px solid;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.ov-aug-icon img {
+  width: 1.9em !important;
+  height: 1.9em !important;
+}
+.ov-aug b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ov-aug i {
+  flex: none;
+  font-style: normal;
+  font-size: 0.78em;
+  padding: 0.05em 0.45em;
+  border-radius: 999px;
+  background: #1f9d6b;
+  color: #fff;
+}
+.ov-aug em {
+  flex: none;
+  margin-left: auto;
+  font-style: normal;
+  font-weight: 700;
+  width: 1.6em;
+  height: 1.6em;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  background: rgba(0, 0, 0, 0.35);
+}
+.ov-aug em.g0 { color: #ff6b5b; }
+.ov-aug em.g1 { color: #5aa8ff; }
+.ov-aug em.g2 { color: #4fd08b; }
+.ov-aug em.g3 { color: #c8b25a; }
+.ov-aug em.g4, .ov-aug em.g5 { color: #8a93a3; }

@@ -211,7 +211,7 @@ pub async fn refresh_stale(dir: &Path, updated: impl Fn(&str)) -> Result<()> {
 pub async fn refresh_loop(dir: std::path::PathBuf, updated: impl Fn(&str)) {
     tokio::time::sleep(Duration::from_secs(5)).await;
     loop {
-        if let Err(e) = refresh_stale(&dir, &updated).await {
+        if let Err(e) = crate::perf::timed("opgg_refresh", serde_json::Value::Null, refresh_stale(&dir, &updated)).await {
             eprintln!("OP.GG 背景更新失敗：{e:#}");
         }
         tokio::time::sleep(Duration::from_secs(3600)).await;

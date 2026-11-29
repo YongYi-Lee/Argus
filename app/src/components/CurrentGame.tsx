@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/perf";
 import { listen } from "@tauri-apps/api/event";
-import { myParty, toCurrentGame, type CurrentGame as Game, type RosterPlayer } from "../lib/premade";
+import { isMayhem, myChampion, myParty, toCurrentGame, type CurrentGame as Game, type RosterPlayer } from "../lib/premade";
 import { recency, summarize, summaryText, type Encounter } from "../lib/encounters";
 import { ago, queueName } from "../lib/format";
 import { champName } from "../lib/static";
@@ -13,7 +13,13 @@ import { Champ } from "./Icons";
 const IN_GAME = new Set(["ChampSelect", "GameStart", "InProgress", "Reconnect", "WaitingForStats", "PreEndOfGame"]);
 const GROUP_COLOR: Record<string, string> = { 雙排: "#d97706", 三排: "#9333ea", 四排: "#dc2626", 五排: "#be123c", 未知: "#4b5563" };
 
-export function CurrentGame({ s, me, onOpen }: { s: StaticData; me?: string; onOpen: (p: Summoner) => void }) {
+export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
+  s: StaticData;
+  me?: string;
+  onOpen: (p: Summoner) => void;
+  /** 大混亂對局裡我的英雄換了（選定、重抽、交換）時呼叫 */
+  onMayhemChampion?: (championId: number) => void;
+}) {
   const [phase, setPhase] = useState("");
   const [game, setGame] = useState<Game | null>(null);
   const [names, setNames] = useState<Record<string, Summoner>>({});
@@ -31,13 +37,33 @@ export function CurrentGame({ s, me, onOpen }: { s: StaticData; me?: string; onO
       setGame(null);
       return;
     }
+    // 視窗縮到系統匣時不用一直查，回來時馬上補查一次
     const tick = () =>
+      document.hidden ||
       invoke<Record<string, unknown> | null>("current_game")
         .then((g) => setGame(g ? toCurrentGame(g) : null))
         .catch(() => {});
     tick();
     const id = setInterval(tick, 3000);
-    return () => clearInterval(id);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [phase]);
+
+  // 大混亂：我的英雄有變才通知一次，之後使用者切去別頁不會一直被拉回來
+  const myChamp = game && me && isMayhem(game) ? myChampion(game, me) : 0;
+  const reported = useRef(0);
+  const notify = useRef(onMayhemChampion);
+  notify.current = onMayhemChampion;
+  useEffect(() => {
+    if (!myChamp || myChamp === reported.current) return;
+    reported.current = myChamp;
+    notify.current?.(myChamp);
+  }, [myChamp]);
+  useEffect(() => {
+    if (!IN_GAME.has(phase)) reported.current = 0;
   }, [phase]);
 
   // 名單裡沒名字的人（隱藏名稱）用 PUUID 補查一次

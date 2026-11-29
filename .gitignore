@@ -6,3 +6,6 @@ data/
 *.db-shm
 *.db-wal
 .claude/settings.local.json
+
+# 本機待辦（不上傳）
+TODO.md

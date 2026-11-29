@@ -2,14 +2,18 @@ pub mod automation;
 pub mod db;
 pub mod import;
 pub mod lcu;
+pub mod live;
+pub mod ocr;
 pub mod opgg;
+pub mod perf;
 pub mod sgp;
 pub mod static_data;
 
-use db::{Coverage, Db};
+use db::{Coverage, Db, Readers};
 use lcu::Lcu;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::RawValue;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,7 +22,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 struct AppState {
+    /// 寫入用（匯入、存時間軸）
     db: Mutex<Db>,
+    /// 讀取用，好幾條可以同時查
+    readers: Readers,
     lol_dir: PathBuf,
     data_dir: PathBuf,
     /// 同一時間只跑一個匯入，避免同時打太多 SGP。
@@ -26,10 +33,28 @@ struct AppState {
     static_data: tokio::sync::OnceCell<Value>,
     settings: Mutex<automation::Settings>,
     auto_accept: Arc<AtomicBool>,
+    overlay: Arc<AtomicBool>,
     phase: Arc<Mutex<String>>,
+    /// 用 PUUID 查過的名字，這次開著的期間不重查
+    names: Mutex<std::collections::HashMap<String, Summoner>>,
 }
 
 type CmdResult<T> = Result<T, String>;
+
+/// 讀資料庫的指令都丟到背景執行緒做：不會卡住畫面，而且多條讀取連線可以同時查。
+async fn read_db<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&Db) -> anyhow::Result<T> + Send + 'static,
+) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state.readers.get();
+        f(&db)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
 
 fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
@@ -91,11 +116,21 @@ async fn run_import(app: &AppHandle, state: &AppState, puuid: Option<String>, wa
         Some(p) => p,
         None => lcu.get::<Summoner>("/lol-summoner/v1/current-summoner").await?.puuid,
     };
-    let sgp = sgp::Sgp::new(&lcu).await?;
-    import::run(&state.db, &lcu, &sgp, &puuid, |p| {
-        let _ = app.emit("import-progress", p);
-    })
-    .await
+    let start = std::time::Instant::now();
+    let r = async {
+        let sgp = sgp::Sgp::new(&lcu).await?;
+        import::run(&state.db, &lcu, &sgp, &puuid, |p| {
+            let _ = app.emit("import-progress", p);
+        })
+        .await
+    }
+    .await;
+    let detail = match &r {
+        Ok(p) => serde_json::json!({ "fetched": p.fetched, "added": p.added, "background": wait }),
+        Err(e) => serde_json::json!({ "error": format!("{e:#}"), "background": wait }),
+    };
+    perf::record("import", perf::ms_since(start), r.is_ok(), detail);
+    r
 }
 
 #[tauri::command]
@@ -121,8 +156,8 @@ async fn import_after_game(app: AppHandle) {
 }
 
 #[tauri::command]
-fn list_games(state: State<'_, AppState>, puuid: String, queues: Vec<i64>, offset: i64, limit: i64) -> CmdResult<Vec<Value>> {
-    state.db.lock().unwrap().list_games(&puuid, &queues, offset, limit.clamp(1, 200)).map_err(err)
+async fn list_games(app: AppHandle, puuid: String, queues: Vec<i64>, offset: i64, limit: i64) -> CmdResult<Vec<Box<RawValue>>> {
+    read_db(app, move |db| db.list_games(&puuid, &queues, offset, limit.clamp(1, 200))).await
 }
 
 /// 目前的遊戲流程階段（Lobby、Matchmaking、ReadyCheck、ChampSelect、InProgress…），客戶端沒開是空字串。
@@ -145,6 +180,7 @@ async fn current_game(state: State<'_, AppState>) -> CmdResult<Option<Value>> {
         "phase": session["phase"],
         "gameId": data["gameId"],
         "queueId": data["queue"]["id"],
+        "gameMode": data["queue"]["gameMode"],
         "teamOne": data["teamOne"],
         "teamTwo": data["teamTwo"],
         "selections": data["playerChampionSelections"],
@@ -157,8 +193,15 @@ async fn summoner_by_puuid(state: State<'_, AppState>, puuid: String) -> CmdResu
     if puuid.is_empty() || !puuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("PUUID 格式不對".into());
     }
+    if let Some(s) = state.names.lock().unwrap().get(&puuid) {
+        return Ok(s.clone());
+    }
     let lcu = Lcu::connect(&state.lol_dir).map_err(err)?;
-    lcu.get(&format!("/lol-summoner/v2/summoners/puuid/{puuid}")).await.map_err(err)
+    let s: Summoner = lcu.get(&format!("/lol-summoner/v2/summoners/puuid/{puuid}")).await.map_err(err)?;
+    if !s.game_name.is_empty() {
+        state.names.lock().unwrap().insert(puuid, s.clone());
+    }
+    Ok(s)
 }
 
 #[tauri::command]
@@ -176,6 +219,15 @@ fn set_auto_accept(state: State<'_, AppState>, enabled: bool) -> CmdResult<autom
     Ok(s.clone())
 }
 
+#[tauri::command]
+fn set_overlay(state: State<'_, AppState>, enabled: bool) -> CmdResult<automation::Settings> {
+    let mut s = state.settings.lock().unwrap();
+    s.overlay = enabled;
+    state.overlay.store(enabled, Ordering::Relaxed);
+    automation::save_settings(&state.data_dir.join("settings.json"), &s).map_err(|e| e.to_string())?;
+    Ok(s.clone())
+}
+
 /// 手動接受 / 拒絕這次的對戰確認（例如自動接受後反悔）。
 #[tauri::command]
 async fn ready_check(state: State<'_, AppState>, accept: bool) -> CmdResult<()> {
@@ -188,13 +240,11 @@ async fn ready_check(state: State<'_, AppState>, accept: bool) -> CmdResult<()> 
 
 /// 「最近遇過」：每個人跟我以前同場的對局（全部，次數才不會被截斷）。
 #[tauri::command]
-fn encounters(state: State<'_, AppState>, me: String, others: Vec<String>) -> CmdResult<std::collections::HashMap<String, Vec<db::Encounter>>> {
-    let db = state.db.lock().unwrap();
-    others
-        .into_iter()
-        .filter(|o| o != &me)
-        .map(|o| db.encounters(&me, &o, 5000).map(|e| (o, e)).map_err(err))
-        .collect()
+async fn encounters(app: AppHandle, me: String, others: Vec<String>) -> CmdResult<std::collections::HashMap<String, Vec<db::Encounter>>> {
+    read_db(app, move |db| {
+        others.into_iter().filter(|o| o != &me).map(|o| db.encounters(&me, &o, 5000).map(|e| (o, e))).collect()
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -205,25 +255,34 @@ struct Record {
 
 /// 整體戰績（場數、勝場），可以篩模式。
 #[tauri::command]
-fn record(state: State<'_, AppState>, puuid: String, queues: Vec<i64>) -> CmdResult<Record> {
-    let (games, wins) = state.db.lock().unwrap().record(&puuid, &queues).map_err(err)?;
+async fn record(app: AppHandle, puuid: String, queues: Vec<i64>) -> CmdResult<Record> {
+    let (games, wins) = read_db(app, move |db| db.record(&puuid, &queues)).await?;
     Ok(Record { games, wins })
 }
 
 /// 「雙排」「最近遇過」頁：跟我同場過至少 2 場的人。
 #[tauri::command]
-fn people(state: State<'_, AppState>, me: String) -> CmdResult<Vec<db::Person>> {
-    state.db.lock().unwrap().people(&me, 2).map_err(err)
+async fn people(app: AppHandle, me: String) -> CmdResult<Vec<db::Person>> {
+    read_db(app, move |db| db.people(&me, 2)).await
+}
+
+#[derive(Serialize)]
+struct BaselineRows {
+    /// 這批最後一場的編號，下次帶進 `after` 只拿更新的
+    last: i64,
+    rows: Vec<Box<RawValue>>,
+}
+
+/// 戰犯基準資料：只給編號大於 `after` 的對局（前端已經有的不重傳）。
+#[tauri::command]
+async fn baseline_rows(app: AppHandle, after: Option<i64>) -> CmdResult<BaselineRows> {
+    let (last, rows) = read_db(app, move |db| db.baseline_rows(after.unwrap_or(0))).await?;
+    Ok(BaselineRows { last, rows })
 }
 
 #[tauri::command]
-fn baseline_rows(state: State<'_, AppState>) -> CmdResult<Vec<Value>> {
-    state.db.lock().unwrap().baseline_rows().map_err(err)
-}
-
-#[tauri::command]
-fn compact_games(state: State<'_, AppState>, puuid: String, queues: Vec<i64>) -> CmdResult<Vec<Value>> {
-    state.db.lock().unwrap().compact_games(&puuid, &queues).map_err(err)
+async fn compact_games(app: AppHandle, puuid: String, queues: Vec<i64>) -> CmdResult<Vec<Box<RawValue>>> {
+    read_db(app, move |db| db.compact_games(&puuid, &queues)).await
 }
 
 #[derive(Serialize)]
@@ -234,8 +293,8 @@ struct QueueCount {
 }
 
 #[tauri::command]
-fn queue_counts(state: State<'_, AppState>, puuid: String) -> CmdResult<Vec<QueueCount>> {
-    let rows = state.db.lock().unwrap().queue_counts(&puuid).map_err(err)?;
+async fn queue_counts(app: AppHandle, puuid: String) -> CmdResult<Vec<QueueCount>> {
+    let rows = read_db(app, move |db| db.queue_counts(&puuid)).await?;
     Ok(rows.into_iter().map(|(queue_id, game_mode, count)| QueueCount { queue_id, game_mode, count }).collect())
 }
 
@@ -293,19 +352,24 @@ async fn client_names(state: State<'_, AppState>) -> CmdResult<Value> {
 }
 
 #[tauri::command]
-fn coverage(state: State<'_, AppState>, puuid: String) -> CmdResult<Coverage> {
-    state.db.lock().unwrap().coverage(&puuid).map_err(err)
+async fn coverage(app: AppHandle, puuid: String) -> CmdResult<Coverage> {
+    read_db(app, move |db| db.coverage(&puuid)).await
 }
 
 /// 單場時間軸：本機有就用本機的，沒有才打 SGP。
 #[tauri::command]
-async fn timeline(state: State<'_, AppState>, match_id: String) -> CmdResult<Value> {
-    if let Some(t) = state.db.lock().unwrap().timeline(&match_id).map_err(err)? {
+async fn timeline(app: AppHandle, state: State<'_, AppState>, match_id: String) -> CmdResult<Value> {
+    let id = match_id.clone();
+    if let Some(t) = read_db(app, move |db| db.timeline(&id)).await? {
         return Ok(t);
     }
     let lcu = Lcu::connect(&state.lol_dir).map_err(err)?;
-    let sgp = sgp::Sgp::new(&lcu).await.map_err(err)?;
-    let t = sgp.timeline(&lcu, &match_id).await.map_err(err)?;
+    let t = perf::timed("timeline_sgp", Value::Null, async {
+        let sgp = sgp::Sgp::new(&lcu).await?;
+        sgp.timeline(&lcu, &match_id).await
+    })
+    .await
+    .map_err(err)?;
     state.db.lock().unwrap().save_timeline(&match_id, &t).map_err(err)?;
     Ok(t)
 }
@@ -348,7 +412,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
+            let _ = std::fs::create_dir_all(&dir);
+            perf::init(&dir);
+            perf::record("app_start", 0.0, true, serde_json::json!({ "version": app.package_info().version.to_string() }));
             let db = Db::open(&dir.join("argus.db")).map_err(|e| e.to_string())?;
+            let readers = Readers::open(&dir.join("argus.db"), 4).map_err(|e| e.to_string())?;
             let lol_dir = std::env::var("LOL_DIR").map(PathBuf::from).unwrap_or_else(|_| lcu::DEFAULT_LOL_DIR.into());
             let settings = automation::load_settings(&dir.join("settings.json"));
             let auto_accept = Arc::new(AtomicBool::new(settings.auto_accept));
@@ -358,19 +426,27 @@ pub fn run() {
                 tauri::async_runtime::spawn(import_after_game(handle.clone()));
             };
             automation::spawn(app.handle().clone(), lol_dir.clone(), dir.clone(), auto_accept.clone(), phase.clone(), on_game_end);
+            let overlay = Arc::new(AtomicBool::new(settings.overlay));
+            live::create_window(app.handle())?;
+            live::spawn(app.handle().clone(), phase.clone(), overlay.clone(), dir.clone());
+            live::spawn_hover(app.handle().clone());
+            ocr::spawn(app.handle().clone());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(opgg::refresh_loop(dir.join("opgg"), move |key| {
                 let _ = handle.emit("mayhem-updated", key);
             }));
             app.manage(AppState {
                 db: Mutex::new(db),
+                readers,
                 lol_dir,
                 data_dir: dir,
                 importing: tokio::sync::Mutex::new(()),
                 static_data: tokio::sync::OnceCell::new(),
                 settings: Mutex::new(settings),
                 auto_accept,
+                overlay,
                 phase,
+                names: Mutex::new(Default::default()),
             });
             setup_tray(app)?;
             Ok(())
@@ -402,6 +478,9 @@ pub fn run() {
             summoner_by_puuid,
             get_settings,
             set_auto_accept,
+            set_overlay,
+            live::overlay_regions,
+            perf::perf_log,
             ready_check,
             coverage,
             timeline

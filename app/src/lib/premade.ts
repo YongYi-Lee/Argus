@@ -24,6 +24,7 @@ export interface CurrentGame {
   phase: string;
   gameId: number;
   queueId: number;
+  gameMode: string;
   teams: { side: "teamOne" | "teamTwo"; groups: PartyGroup[] }[];
 }
 
@@ -69,8 +70,18 @@ export function toCurrentGame(raw: Record<string, any>): CurrentGame {
     phase: raw.phase ?? "",
     gameId: Number(raw.gameId ?? 0),
     queueId: Number(raw.queueId ?? 0),
+    gameMode: String(raw.gameMode ?? ""),
     teams: [side("teamOne"), side("teamTwo")].filter((t) => t.groups.length > 0),
   };
+}
+
+/** 這場是不是大亂鬥：混亂（2400，或 KIWI 系列的其他佇列）。 */
+export const isMayhem = (g: CurrentGame) => g.queueId === 2400 || g.gameMode.startsWith("KIWI");
+
+/** 我這場用的英雄；還沒選或名單裡沒有我就是 0。 */
+export function myChampion(game: CurrentGame, me: string): number {
+  for (const t of game.teams) for (const g of t.groups) for (const p of g.players) if (p.puuid === me) return p.championId;
+  return 0;
 }
 
 /** 跟我一起排的人（不含我）。我沒有組隊編號就回傳空陣列。 */

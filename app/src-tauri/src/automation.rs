@@ -15,10 +15,18 @@ use tauri::{AppHandle, Emitter};
 const FAST: Duration = Duration::from_millis(500);
 const SLOW: Duration = Duration::from_secs(2);
 
-#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub auto_accept: bool,
+    /// 遊戲中覆蓋層（技能推薦、出裝分析），預設開。
+    pub overlay: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { auto_accept: false, overlay: true }
+    }
 }
 
 pub fn load_settings(path: &Path) -> Settings {
@@ -97,6 +105,7 @@ pub fn spawn(
                 None => String::new(),
             };
             if phase != last_phase {
+                crate::perf::record("phase", 0.0, true, serde_json::json!({ "from": last_phase, "to": phase }));
                 *current.lock().unwrap() = phase.clone();
                 let _ = app.emit("gameflow", PhaseEvent { phase: phase.clone() });
                 last_phase = phase.clone();
@@ -117,6 +126,7 @@ pub fn spawn(
                                 Ok(()) => {
                                     let waited_ms = seen.elapsed().as_millis();
                                     log(&data_dir, &format!("自動接受對戰（看到後 {waited_ms} ms）"));
+                                    crate::perf::record("auto_accept", waited_ms as f64, true, Value::Null);
                                     let _ = app.emit("auto-accepted", AcceptedEvent { waited_ms });
                                 }
                                 Err(e) => log(&data_dir, &format!("自動接受失敗：{e:#}")),
@@ -166,8 +176,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         assert_eq!(load_settings(&path), Settings::default());
-        save_settings(&path, &Settings { auto_accept: true }).unwrap();
+        assert!(Settings::default().overlay);
+        std::fs::write(&path, r#"{"autoAccept":true}"#).unwrap(); // 舊版設定檔沒有 overlay
+        assert!(load_settings(&path).overlay);
+        save_settings(&path, &Settings { auto_accept: true, overlay: false }).unwrap();
         assert!(load_settings(&path).auto_accept);
+        assert!(!load_settings(&path).overlay);
         std::fs::write(&path, "壞掉的檔案").unwrap();
         assert!(!load_settings(&path).auto_accept);
         let _ = std::fs::remove_dir_all(dir);

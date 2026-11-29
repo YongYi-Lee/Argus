@@ -4,7 +4,10 @@ use anyhow::{Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 pub struct Db {
     conn: Connection,
@@ -64,6 +67,162 @@ pub fn match_id(info: &Value) -> Result<String> {
     }
 }
 
+/// 存檔時從完整對局抄下來的摘要。勝率、雙排、最近遇過、英雄統計、戰犯基準都讀摘要，
+/// 不用每次把整場（一場約 100 KB）重新解析一遍；點開單場還是讀完整的 `info`。
+struct Summary {
+    game_mode: Option<String>,
+    /// 英雄統計用的精簡版對局（JSON）
+    compact: String,
+    /// 戰犯基準用的一列（JSON）
+    base: String,
+    players: Vec<PlayerRow>,
+}
+
+/// 一個參賽者在 player_games 裡的摘要欄位。
+struct PlayerRow {
+    puuid: String,
+    win: bool,
+    /// 競技場是小隊編號，其他是陣營
+    team: Option<i64>,
+    champion: i64,
+    name: String,
+    tag: String,
+    kda: [i64; 3],
+}
+
+const COMPACT_GAME: &[&str] = &[
+    "platformId", "gameId", "queueId", "gameMode", "mapId", "gameDuration", "gameCreation", "gameModeMutators",
+    "endOfGameResult",
+];
+const COMPACT_PLAYER: &[&str] = &[
+    "puuid", "participantId", "riotIdGameName", "riotIdTagline", "summonerName", "championId", "champLevel", "teamId",
+    "playerSubteamId", "teamPosition", "item0", "item1", "item2", "item3", "item4", "item5", "item6",
+    "playerAugment1", "playerAugment2", "playerAugment3", "playerAugment4", "playerAugment5", "playerAugment6",
+    "spell1Id", "spell2Id", "summoner1Id", "summoner2Id", "kills", "deaths", "assists", "totalDamageDealtToChampions",
+    "totalDamageTaken", "damageSelfMitigated", "goldEarned", "totalMinionsKilled", "neutralMinionsKilled", "visionScore",
+    "totalHeal", "totalHealsOnTeammates", "totalDamageShieldedOnTeammates", "damageDealtToTurrets",
+    "damageDealtToObjectives", "timeCCingOthers", "doubleKills", "tripleKills", "quadraKills", "pentaKills", "win",
+    "gameEndedInEarlySurrender", "gameEndedInSurrender", "teamEarlySurrendered", "subteamPlacement", "placement",
+];
+const COMPACT_CHALLENGES: &[&str] = &[
+    "soloKills", "knockEnemyIntoTeamAndKill", "saveAllyFromDeath", "killsNearEnemyTurret", "killsUnderOwnTurret",
+    "maxCsAdvantageOnLaneOpponent",
+];
+const BASE_PLAYER: &[&str] = &[
+    "championId", "item0", "item1", "item2", "item3", "item4", "item5", "item6", "kills", "deaths", "assists",
+    "totalDamageDealtToChampions", "totalHealsOnTeammates", "totalDamageShieldedOnTeammates", "totalDamageTaken",
+    "damageSelfMitigated", "timeCCingOthers", "damageDealtToTurrets", "goldEarned", "doubleKills", "tripleKills",
+    "quadraKills", "pentaKills", "totalMinionsKilled", "neutralMinionsKilled",
+];
+const BASE_CHALLENGES: &[&str] = &[
+    "knockEnemyIntoTeamAndKill", "soloKills", "saveAllyFromDeath", "maxCsAdvantageOnLaneOpponent",
+    "killsNearEnemyTurret", "killsUnderOwnTurret",
+];
+
+fn pick(v: &Value, keys: &[&str]) -> serde_json::Map<String, Value> {
+    keys.iter().filter_map(|k| Some(((*k).to_owned(), v.get(*k)?.clone()))).collect()
+}
+
+/// 只留 `keys` 的欄位，再加上 challenges 裡的 `challenges` 欄位。
+fn pick_player(p: &Value, keys: &[&str], challenges: &[&str]) -> Value {
+    let mut o = pick(p, keys);
+    o.insert("challenges".into(), Value::Object(pick(&p["challenges"], challenges)));
+    Value::Object(o)
+}
+
+fn summarize(match_id: &str, info: &Value) -> Summary {
+    let parts: &[Value] = info["participants"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let game_mode = info["gameMode"].as_str().map(str::to_owned);
+    let arena = game_mode.as_deref() == Some("CHERRY");
+
+    let mut compact = pick(info, COMPACT_GAME);
+    compact.insert(
+        "participants".into(),
+        Value::Array(parts.iter().map(|p| pick_player(p, COMPACT_PLAYER, COMPACT_CHALLENGES)).collect()),
+    );
+    let base = serde_json::json!({
+        "m": match_id,
+        "q": info["queueId"].as_i64().unwrap_or(0),
+        "d": info["gameDuration"],
+        "p": parts.iter().map(|p| pick_player(p, BASE_PLAYER, BASE_CHALLENGES)).collect::<Vec<_>>(),
+    });
+
+    let int = |p: &Value, k: &str| p[k].as_i64().unwrap_or(0);
+    let players = parts
+        .iter()
+        .filter_map(|p| {
+            let puuid = p["puuid"].as_str().filter(|s| !s.is_empty())?;
+            Some(PlayerRow {
+                puuid: puuid.to_owned(),
+                win: p["win"].as_bool().unwrap_or(p["win"].as_i64() == Some(1)),
+                team: if arena { p["playerSubteamId"].as_i64() } else { p["teamId"].as_i64() },
+                champion: int(p, "championId"),
+                name: p["riotIdGameName"].as_str().or(p["summonerName"].as_str()).unwrap_or_default().to_owned(),
+                tag: p["riotIdTagline"].as_str().unwrap_or_default().to_owned(),
+                kda: [int(p, "kills"), int(p, "deaths"), int(p, "assists")],
+            })
+        })
+        .collect();
+    Summary { game_mode, compact: Value::Object(compact).to_string(), base: base.to_string(), players }
+}
+
+/// 資料庫格式版本（PRAGMA user_version）。2：加了摘要（summaries 表、player_games 的摘要欄位）。
+/// （1 是開發中的過渡版本，摘要放在 games 後面，升級時會拿掉。）
+/// 摘要另外放一張表，不放在 games 後面：SQLite 讀一列時要先跳過前面的欄位，完整對局太大，跳過很慢。
+const SCHEMA_VERSION: i64 = 2;
+
+/// 存一場的摘要：summaries 和每個參賽者的 player_games。
+fn write_summary(tx: &rusqlite::Transaction, match_id: &str, s: &Summary) -> Result<()> {
+    tx.prepare_cached("INSERT OR REPLACE INTO summaries(match_id, game_mode, compact, base) VALUES(?1, ?2, ?3, ?4)")?
+        .execute(params![match_id, s.game_mode, s.compact, s.base])?;
+    let mut q = tx.prepare_cached(
+        "INSERT INTO player_games(puuid, match_id, win, team, champion, name, tag, kills, deaths, assists)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(puuid, match_id) DO UPDATE SET win = excluded.win, team = excluded.team, champion = excluded.champion,
+           name = excluded.name, tag = excluded.tag, kills = excluded.kills, deaths = excluded.deaths, assists = excluded.assists",
+    )?;
+    for p in &s.players {
+        q.execute(params![p.puuid, match_id, p.win, p.team, p.champion, p.name, p.tag, p.kda[0], p.kda[1], p.kda[2]])?;
+    }
+    Ok(())
+}
+
+fn raw(s: String) -> Result<Box<RawValue>> {
+    Ok(RawValue::from_string(s)?)
+}
+
+fn queue_filter(queues: &[i64]) -> String {
+    if queues.is_empty() {
+        String::new()
+    } else {
+        format!(" AND g.queue_id IN ({})", queues.iter().map(i64::to_string).collect::<Vec<_>>().join(","))
+    }
+}
+
+/// 幾條只讀連線輪流用：讀取不用跟匯入（寫入）或其他讀取排隊。
+pub struct Readers {
+    conns: Vec<Mutex<Db>>,
+    next: AtomicUsize,
+}
+
+impl Readers {
+    pub fn open(path: &Path, n: usize) -> Result<Self> {
+        let conns = (0..n.max(1)).map(|_| Db::open_reader(path).map(Mutex::new)).collect::<Result<_>>()?;
+        Ok(Self { conns, next: AtomicUsize::new(0) })
+    }
+
+    /// 拿一條空著的連線；全部都在用就排其中一條。
+    pub fn get(&self) -> MutexGuard<'_, Db> {
+        for c in &self.conns {
+            if let Ok(g) = c.try_lock() {
+                return g;
+            }
+        }
+        let i = self.next.fetch_add(1, Ordering::Relaxed) % self.conns.len();
+        self.conns[i].lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
@@ -72,12 +231,21 @@ impl Db {
         Self::init(Connection::open(path)?)
     }
 
+    /// 只讀的連線（要在 `open` 之後開，格式才是最新的）。WAL 模式下讀取可以跟寫入同時進行。
+    pub fn open_reader(path: &Path) -> Result<Self> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        Ok(Self { conn })
+    }
+
     #[cfg(test)]
     pub fn in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS games(
@@ -89,20 +257,88 @@ impl Db {
              -- full_sync = 1：這個人在 SGP 上的所有對局都抓過一次，之後只要抓到看過的就可以停。
              CREATE TABLE IF NOT EXISTS sync_state(puuid TEXT PRIMARY KEY, full_sync INTEGER NOT NULL DEFAULT 0);",
         )?;
-        Ok(Self { conn })
+        let mut db = Self { conn };
+        db.migrate()?;
+        db.repair_summaries()?;
+        Ok(db)
     }
 
-    /// 存一頁對局，回傳新增幾場。參賽者一律記到 player_games（之後「最近遇過」要用）。
+    /// 補上缺摘要的對局：舊版 Argus（0.3.0 以前）也開同一個資料庫存過對局的話，那些對局沒有摘要。
+    fn repair_summaries(&mut self) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let ids: Vec<String> = tx
+            .prepare(
+                "SELECT match_id FROM games WHERE match_id NOT IN (SELECT match_id FROM summaries)
+                 UNION SELECT DISTINCT match_id FROM player_games WHERE win IS NULL",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in &ids {
+            let info: String = tx.query_row("SELECT info FROM games WHERE match_id = ?1", [id], |r| r.get(0))?;
+            write_summary(&tx, id, &summarize(id, &serde_json::from_str(&info)?))?;
+        }
+        tx.commit()?;
+        if !ids.is_empty() {
+            crate::perf::record("db_repair", 0.0, true, serde_json::json!({ "games": ids.len() }));
+        }
+        Ok(())
+    }
+
+    /// 舊資料庫升級：加摘要欄位，把已經存的對局補上摘要（只做一次）。
+    fn migrate(&mut self) -> Result<()> {
+        let version: i64 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        let start = std::time::Instant::now();
+        let tx = self.conn.transaction()?;
+        let has = |table: &str, col: &str| -> Result<bool> {
+            let n: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"), [col], |r| r.get(0))?;
+            Ok(n > 0)
+        };
+        if has("games", "compact")? {
+            tx.execute_batch(
+                "ALTER TABLE games DROP COLUMN game_mode; ALTER TABLE games DROP COLUMN compact; ALTER TABLE games DROP COLUMN base;",
+            )?;
+        }
+        if !has("player_games", "win")? {
+            tx.execute_batch(
+                "ALTER TABLE player_games ADD COLUMN win INTEGER;
+                 ALTER TABLE player_games ADD COLUMN team INTEGER;
+                 ALTER TABLE player_games ADD COLUMN champion INTEGER;
+                 ALTER TABLE player_games ADD COLUMN name TEXT;
+                 ALTER TABLE player_games ADD COLUMN tag TEXT;
+                 ALTER TABLE player_games ADD COLUMN kills INTEGER;
+                 ALTER TABLE player_games ADD COLUMN deaths INTEGER;
+                 ALTER TABLE player_games ADD COLUMN assists INTEGER;",
+            )?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS summaries(
+               match_id TEXT PRIMARY KEY REFERENCES games(match_id), game_mode TEXT, compact TEXT NOT NULL, base TEXT NOT NULL);",
+        )?;
+        let ids: Vec<String> =
+            tx.prepare("SELECT match_id FROM games")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        for id in &ids {
+            let info: String = tx.query_row("SELECT info FROM games WHERE match_id = ?1", [id], |r| r.get(0))?;
+            write_summary(&tx, id, &summarize(id, &serde_json::from_str(&info)?))?;
+        }
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        tx.commit()?;
+        crate::perf::record("db_migrate", crate::perf::ms_since(start), true, serde_json::json!({ "games": ids.len() }));
+        Ok(())
+    }
+
+    /// 存一頁對局，回傳新增幾場。參賽者一律記到 player_games（之後「最近遇過」要用），摘要一起算好。
     pub fn save_games(&mut self, games: &[Value]) -> Result<usize> {
         let tx = self.conn.transaction()?;
         let mut added = 0;
         for info in games {
             let Ok(id) = match_id(info) else { continue };
-            let parts = info.get("participants").and_then(Value::as_array);
-            if parts.is_none_or(|p| p.is_empty()) {
+            if info.get("participants").and_then(Value::as_array).is_none_or(|p| p.is_empty()) {
                 continue; // 沒有參賽者的紀錄（例如自訂房殘留），存了也不能用
             }
-            added += tx.execute(
+            let n = tx.execute(
                 "INSERT OR IGNORE INTO games(match_id, game_creation, queue_id, info) VALUES(?1, ?2, ?3, ?4)",
                 params![
                     id,
@@ -111,11 +347,10 @@ impl Db {
                     info.to_string()
                 ],
             )?;
-            for p in parts.into_iter().flatten() {
-                if let Some(puuid) = p.get("puuid").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    tx.execute("INSERT OR IGNORE INTO player_games(puuid, match_id) VALUES(?1, ?2)", params![puuid, id])?;
-                }
+            if n > 0 {
+                write_summary(&tx, &id, &summarize(&id, info))?;
             }
+            added += n;
         }
         tx.commit()?;
         Ok(added)
@@ -156,70 +391,38 @@ impl Db {
         Ok(())
     }
 
-    /// 這個人的對局，新的在前。`queues` 為空 = 全部模式。
-    pub fn list_games(&self, puuid: &str, queues: &[i64], offset: i64, limit: i64) -> Result<Vec<Value>> {
-        let filter = if queues.is_empty() {
-            String::new()
-        } else {
-            format!(" AND g.queue_id IN ({})", queues.iter().map(i64::to_string).collect::<Vec<_>>().join(","))
-        };
+    /// 這個人的對局（完整資料，原樣傳給前端不重新解析），新的在前。`queues` 為空 = 全部模式。
+    pub fn list_games(&self, puuid: &str, queues: &[i64], offset: i64, limit: i64) -> Result<Vec<Box<RawValue>>> {
+        // 先挑出這頁的場次再拿完整資料；直接排序的話 SQLite 會把每場完整資料都讀進來一起排
         let sql = format!(
-            "SELECT g.info FROM player_games p JOIN games g USING(match_id)
-             WHERE p.puuid = ?1{filter} ORDER BY g.game_creation DESC LIMIT ?2 OFFSET ?3"
+            "SELECT g.info FROM (
+               SELECT g.match_id, g.game_creation FROM player_games p JOIN games g USING(match_id)
+               WHERE p.puuid = ?1{} ORDER BY g.game_creation DESC LIMIT ?2 OFFSET ?3
+             ) page JOIN games g USING(match_id) ORDER BY page.game_creation DESC",
+            queue_filter(queues)
         );
         let mut q = self.conn.prepare(&sql)?;
         let rows = q.query_map(params![puuid, limit, offset], |r| r.get::<_, String>(0))?;
-        rows.map(|t| Ok(serde_json::from_str(&t?)?)).collect()
+        rows.map(|t| raw(t?)).collect()
     }
 
-    /// 英雄統計用：這個人全部的對局，但每場只留畫面和戰犯分析要的欄位（完整資料一場約 100 KB，
-    /// 1000 場全部傳給前端太大）。`queues` 為空 = 全部模式。
-    pub fn compact_games(&self, puuid: &str, queues: &[i64]) -> Result<Vec<Value>> {
-        const GAME: &[&str] = &[
-            "platformId", "gameId", "queueId", "gameMode", "mapId", "gameDuration", "gameCreation", "gameModeMutators",
-            "endOfGameResult",
-        ];
-        const PLAYER: &[&str] = &[
-            "puuid", "participantId", "riotIdGameName", "riotIdTagline", "summonerName", "championId", "champLevel", "teamId",
-            "playerSubteamId", "teamPosition", "item0", "item1", "item2", "item3", "item4", "item5", "item6",
-            "playerAugment1", "playerAugment2", "playerAugment3", "playerAugment4", "playerAugment5", "playerAugment6",
-            "spell1Id", "spell2Id", "summoner1Id", "summoner2Id", "kills", "deaths", "assists", "totalDamageDealtToChampions",
-            "totalDamageTaken", "damageSelfMitigated", "goldEarned", "totalMinionsKilled", "neutralMinionsKilled", "visionScore",
-            "totalHeal", "totalHealsOnTeammates", "totalDamageShieldedOnTeammates", "damageDealtToTurrets",
-            "damageDealtToObjectives", "timeCCingOthers", "doubleKills", "tripleKills", "quadraKills", "pentaKills", "win",
-            "gameEndedInEarlySurrender", "gameEndedInSurrender", "teamEarlySurrendered", "subteamPlacement", "placement",
-        ];
-        const CHALLENGES: &[&str] = &[
-            "soloKills", "knockEnemyIntoTeamAndKill", "saveAllyFromDeath", "killsNearEnemyTurret", "killsUnderOwnTurret",
-            "maxCsAdvantageOnLaneOpponent",
-        ];
-        let pick = |v: &Value, keys: &[&str]| -> serde_json::Map<String, Value> {
-            keys.iter().filter_map(|k| Some(((*k).to_owned(), v.get(*k)?.clone()))).collect()
-        };
-        let mut out = Vec::new();
-        for info in self.list_games(puuid, queues, 0, i64::MAX)? {
-            let mut g = pick(&info, GAME);
-            let ps: Vec<Value> = info["participants"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|p| {
-                    let mut o = pick(p, PLAYER);
-                    o.insert("challenges".into(), Value::Object(pick(&p["challenges"], CHALLENGES)));
-                    Value::Object(o)
-                })
-                .collect();
-            g.insert("participants".into(), Value::Array(ps));
-            out.push(Value::Object(g));
-        }
-        Ok(out)
+    /// 英雄統計用：這個人全部的對局，但每場只留畫面和戰犯分析要的欄位（存檔時就算好了）。
+    pub fn compact_games(&self, puuid: &str, queues: &[i64]) -> Result<Vec<Box<RawValue>>> {
+        let sql = format!(
+            "SELECT s.compact FROM player_games p JOIN games g USING(match_id) JOIN summaries s USING(match_id)
+             WHERE p.puuid = ?1{} ORDER BY g.game_creation DESC",
+            queue_filter(queues)
+        );
+        let mut q = self.conn.prepare(&sql)?;
+        let rows = q.query_map([puuid], |r| r.get::<_, String>(0))?;
+        rows.map(|t| raw(t?)).collect()
     }
 
     /// 這個人各模式的場數，第二欄是那個模式的 gameMode（沒有中文名稱時拿來猜）。
     pub fn queue_counts(&self, puuid: &str) -> Result<Vec<(i64, String, i64)>> {
         let mut q = self.conn.prepare(
-            "SELECT g.queue_id, MAX(json_extract(g.info, '$.gameMode')), COUNT(*)
-             FROM player_games p JOIN games g USING(match_id) WHERE p.puuid = ?1
+            "SELECT g.queue_id, MAX(s.game_mode), COUNT(*)
+             FROM player_games p JOIN games g USING(match_id) JOIN summaries s USING(match_id) WHERE p.puuid = ?1
              GROUP BY g.queue_id ORDER BY 3 DESC",
         )?;
         let rows = q.query_map([puuid], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get(2)?)))?;
@@ -228,15 +431,10 @@ impl Db {
 
     /// 這個人在本機的（場數, 勝場），`queues` 為空 = 全部模式。不用把對局傳到前端就能算整體勝率。
     pub fn record(&self, puuid: &str, queues: &[i64]) -> Result<(i64, i64)> {
-        let filter = if queues.is_empty() {
-            String::new()
-        } else {
-            format!(" AND g.queue_id IN ({})", queues.iter().map(i64::to_string).collect::<Vec<_>>().join(","))
-        };
         let sql = format!(
-            "SELECT COUNT(*), COALESCE(SUM(json_extract(j.value, '$.win')), 0)
-             FROM player_games p JOIN games g USING(match_id), json_each(g.info, '$.participants') j
-             WHERE p.puuid = ?1 AND json_extract(j.value, '$.puuid') = ?1{filter}"
+            "SELECT COUNT(*), COALESCE(SUM(p.win), 0) FROM player_games p JOIN games g USING(match_id)
+             WHERE p.puuid = ?1{}",
+            queue_filter(queues)
         );
         Ok(self.conn.query_row(&sql, [puuid], |r| Ok((r.get(0)?, r.get(1)?)))?)
     }
@@ -244,12 +442,8 @@ impl Db {
     /// 我本機戰績裡每個跟我同場過的人（不含我），只留同場至少 `min_games` 場的，最近同場的在前。
     pub fn people(&self, me: &str, min_games: i64) -> Result<Vec<Person>> {
         let mut q = self.conn.prepare(
-            "SELECT g.match_id, g.game_creation, json_extract(g.info, '$.gameMode'),
-                    json_extract(j.value, '$.puuid'), json_extract(j.value, '$.teamId'),
-                    json_extract(j.value, '$.playerSubteamId'), json_extract(j.value, '$.win'),
-                    COALESCE(json_extract(j.value, '$.riotIdGameName'), json_extract(j.value, '$.summonerName')),
-                    json_extract(j.value, '$.riotIdTagline'), json_extract(j.value, '$.championId')
-             FROM player_games p JOIN games g USING(match_id), json_each(g.info, '$.participants') j
+            "SELECT g.match_id, g.game_creation, o.puuid, o.team, o.win, o.name, o.tag, o.champion
+             FROM player_games p JOIN games g USING(match_id) JOIN player_games o ON o.match_id = p.match_id
              WHERE p.puuid = ?1 ORDER BY g.game_creation DESC, g.match_id",
         )?;
         struct Row {
@@ -263,17 +457,15 @@ impl Db {
             champion: i64,
         }
         let rows = q.query_map([me], |r| {
-            let arena = r.get::<_, Option<String>>(2)?.as_deref() == Some("CHERRY");
             Ok(Row {
                 match_id: r.get(0)?,
                 creation: r.get(1)?,
-                puuid: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                // 競技場要看小隊，其他看陣營
-                team: if arena { r.get(5)? } else { r.get(4)? },
-                win: r.get::<_, Option<i64>>(6)?.unwrap_or(0) == 1,
-                name: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                tag: r.get::<_, Option<String>>(8)?.unwrap_or_default(),
-                champion: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                puuid: r.get(2)?,
+                team: r.get(3)?,
+                win: r.get::<_, Option<bool>>(4)?.unwrap_or(false),
+                name: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                tag: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                champion: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
             })
         })?;
         let mut order: Vec<String> = Vec::new();
@@ -323,76 +515,47 @@ impl Db {
 
     /// 「最近遇過」：`me` 跟 `other` 以前同場的對局，新的在前，最多 `limit` 場。
     pub fn encounters(&self, me: &str, other: &str, limit: i64) -> Result<Vec<Encounter>> {
-        let mut q = self.conn.prepare(
-            "SELECT g.match_id, g.info FROM player_games a
+        let mut q = self.conn.prepare_cached(
+            "SELECT g.match_id, g.game_creation, g.queue_id, s.game_mode, a.team, a.win, a.champion,
+                    b.team, b.champion, b.kills, b.deaths, b.assists
+             FROM player_games a
              JOIN player_games b ON b.match_id = a.match_id AND b.puuid = ?2
              JOIN games g ON g.match_id = a.match_id
+             JOIN summaries s ON s.match_id = a.match_id
              WHERE a.puuid = ?1 ORDER BY g.game_creation DESC LIMIT ?3",
         )?;
-        let rows = q.query_map(params![me, other, limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (match_id, info) = row?;
-            let info: Value = serde_json::from_str(&info)?;
-            let find = |puuid: &str| {
-                info["participants"].as_array().and_then(|ps| ps.iter().find(|p| p["puuid"].as_str() == Some(puuid))).cloned()
-            };
-            let (Some(a), Some(b)) = (find(me), find(other)) else { continue };
-            // 競技場要看小隊，其他看陣營
-            let team = |p: &Value| match info["gameMode"].as_str() {
-                Some("CHERRY") => p["playerSubteamId"].as_i64(),
-                _ => p["teamId"].as_i64(),
-            };
-            out.push(Encounter {
-                match_id,
-                creation: info["gameCreation"].as_i64().unwrap_or(0),
-                queue_id: info["queueId"].as_i64().unwrap_or(0),
-                game_mode: info["gameMode"].as_str().unwrap_or_default().to_owned(),
-                ally: team(&a).is_some() && team(&a) == team(&b),
-                my_win: a["win"].as_bool().unwrap_or(false),
-                my_champion: a["championId"].as_i64().unwrap_or(0),
-                their_champion: b["championId"].as_i64().unwrap_or(0),
-                their_kda: [b["kills"].as_i64().unwrap_or(0), b["deaths"].as_i64().unwrap_or(0), b["assists"].as_i64().unwrap_or(0)],
-            });
-        }
-        Ok(out)
+        let rows = q.query_map(params![me, other, limit], |r| {
+            let my_team: Option<i64> = r.get(4)?;
+            let their_team: Option<i64> = r.get(7)?;
+            let n = |i: usize| r.get::<_, Option<i64>>(i).map(Option::unwrap_or_default);
+            Ok(Encounter {
+                match_id: r.get(0)?,
+                creation: r.get(1)?,
+                queue_id: r.get(2)?,
+                game_mode: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                ally: my_team.is_some() && my_team == their_team,
+                my_win: r.get::<_, Option<bool>>(5)?.unwrap_or(false),
+                my_champion: n(6)?,
+                their_champion: n(8)?,
+                their_kda: [n(9)?, n(10)?, n(11)?],
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// 戰犯分析「跟同英雄平常比」用的資料：本機所有對局（不只自己）的每個參賽者，只留算分要的欄位。
-    /// 回傳 `[{m: matchId, q: queueId, d: 秒數, p: [參賽者...]}]`。
-    pub fn baseline_rows(&self) -> Result<Vec<Value>> {
-        const KEEP: &[&str] = &[
-            "championId", "item0", "item1", "item2", "item3", "item4", "item5", "item6", "kills", "deaths", "assists",
-            "totalDamageDealtToChampions", "totalHealsOnTeammates", "totalDamageShieldedOnTeammates", "totalDamageTaken",
-            "damageSelfMitigated", "timeCCingOthers", "damageDealtToTurrets", "goldEarned", "doubleKills", "tripleKills",
-            "quadraKills", "pentaKills", "totalMinionsKilled", "neutralMinionsKilled",
-        ];
-        const KEEP_CHALLENGES: &[&str] = &[
-            "knockEnemyIntoTeamAndKill", "soloKills", "saveAllyFromDeath", "maxCsAdvantageOnLaneOpponent",
-            "killsNearEnemyTurret", "killsUnderOwnTurret",
-        ];
-        let mut q = self.conn.prepare("SELECT match_id, queue_id, info FROM games")?;
-        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+    /// 只回傳編號大於 `after` 的對局（前端已經有的不重傳），和最後一場的編號。
+    /// 每列是 `{m: matchId, q: queueId, d: 秒數, p: [參賽者...]}`。
+    pub fn baseline_rows(&self, after: i64) -> Result<(i64, Vec<Box<RawValue>>)> {
+        let mut q = self.conn.prepare("SELECT rowid, base FROM summaries WHERE rowid > ?1 ORDER BY rowid")?;
+        let mut last = after;
         let mut out = Vec::new();
-        for row in rows {
-            let (id, queue, info) = row?;
-            let info: Value = serde_json::from_str(&info)?;
-            let ps: Vec<Value> = info["participants"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|p| {
-                    let mut o: serde_json::Map<String, Value> =
-                        KEEP.iter().filter_map(|k| Some(((*k).to_owned(), p.get(*k)?.clone()))).collect();
-                    let c: serde_json::Map<String, Value> =
-                        KEEP_CHALLENGES.iter().filter_map(|k| Some(((*k).to_owned(), p["challenges"].get(*k)?.clone()))).collect();
-                    o.insert("challenges".into(), Value::Object(c));
-                    Value::Object(o)
-                })
-                .collect();
-            out.push(serde_json::json!({"m": id, "q": queue, "d": info["gameDuration"], "p": ps}));
+        for row in q.query_map([after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (id, base) = row?;
+            last = id;
+            out.push(raw(base)?);
         }
-        Ok(out)
+        Ok((last, out))
     }
 
     /// 這個人的對局統計，用來驗收欄位是否完整。
@@ -422,6 +585,10 @@ impl Db {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn parse(rows: Vec<Box<RawValue>>) -> Vec<Value> {
+        rows.iter().map(|r| serde_json::from_str(r.get()).unwrap()).collect()
+    }
 
     fn game(id: u64, queue: i64, players: &[&str]) -> Value {
         json!({
@@ -473,7 +640,7 @@ mod tests {
     fn lists_newest_first_with_queue_filter_and_paging() {
         let mut db = Db::in_memory().unwrap();
         db.save_games(&[game(1, 2400, &["me"]), game(3, 420, &["me"]), game(2, 2400, &["me", "a"])]).unwrap();
-        let ids = |v: Vec<Value>| v.iter().map(|g| g["gameId"].as_u64().unwrap()).collect::<Vec<_>>();
+        let ids = |v: Vec<Box<RawValue>>| parse(v).iter().map(|g| g["gameId"].as_u64().unwrap()).collect::<Vec<_>>();
         assert_eq!(ids(db.list_games("me", &[], 0, 10).unwrap()), vec![3, 2, 1]);
         assert_eq!(ids(db.list_games("me", &[2400], 0, 10).unwrap()), vec![2, 1]);
         assert_eq!(ids(db.list_games("me", &[], 1, 1).unwrap()), vec![2]);
@@ -490,7 +657,7 @@ mod tests {
         g["participants"][0]["missions"] = json!({"big": "blob"});
         g["participants"][0]["challenges"]["abilityUses"] = json!(500);
         db.save_games(&[g, game(2, 420, &["me"])]).unwrap();
-        let rows = db.compact_games("me", &[2400]).unwrap();
+        let rows = parse(db.compact_games("me", &[2400]).unwrap());
         assert_eq!(rows.len(), 1);
         let p = &rows[0]["participants"][0];
         assert_eq!(rows[0]["gameId"], 1);
@@ -589,13 +756,79 @@ mod tests {
     fn baseline_rows_keep_only_scoring_fields() {
         let mut db = Db::in_memory().unwrap();
         db.save_games(&[game(1, 2400, &["me", "a"])]).unwrap();
-        let rows = db.baseline_rows().unwrap();
+        let (last, rows) = db.baseline_rows(0).unwrap();
+        let rows = parse(rows);
         assert_eq!(rows.len(), 1);
+        db.save_games(&[game(2, 2400, &["me"])]).unwrap();
+        let (last2, more) = db.baseline_rows(last).unwrap();
+        assert_eq!((more.len(), parse(more)[0]["m"].as_str()), (1, Some("TW2_2"))); // 只給新的
+        assert_eq!(db.baseline_rows(last2).unwrap().1.len(), 0);
         assert_eq!((rows[0]["m"].as_str(), rows[0]["q"].as_i64()), (Some("TW2_1"), Some(2400)));
         let p = &rows[0]["p"][0];
         assert_eq!(p["totalHealsOnTeammates"], 1);
         assert_eq!(p["challenges"]["knockEnemyIntoTeamAndKill"], 1);
         assert!(p.get("puuid").is_none()); // 不帶身分資料
+    }
+
+    #[test]
+    fn old_database_gets_summaries_once() {
+        // 舊格式：只有完整對局，沒有摘要欄位
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE games(match_id TEXT PRIMARY KEY, game_creation INTEGER NOT NULL, queue_id INTEGER NOT NULL, info TEXT NOT NULL);
+             CREATE TABLE player_games(puuid TEXT NOT NULL, match_id TEXT NOT NULL REFERENCES games(match_id), PRIMARY KEY(puuid, match_id));",
+        )
+        .unwrap();
+        let mut g = game(1, 2400, &["me", "x"]);
+        g["gameMode"] = json!("KIWI");
+        g["participants"][0]["win"] = json!(true);
+        g["participants"][1]["riotIdGameName"] = json!("阿明");
+        conn.execute("INSERT INTO games VALUES('TW2_1', 1, 2400, ?1)", [g.to_string()]).unwrap();
+        conn.execute_batch("INSERT INTO player_games VALUES('me', 'TW2_1'); INSERT INTO player_games VALUES('x', 'TW2_1');").unwrap();
+        let db = Db::init(conn).unwrap();
+        assert_eq!(db.record("me", &[]).unwrap(), (1, 1));
+        assert_eq!(db.queue_counts("me").unwrap(), vec![(2400, "KIWI".to_owned(), 1)]);
+        assert_eq!(db.people("me", 1).unwrap()[0].game_name, "阿明");
+        assert_eq!(parse(db.compact_games("me", &[]).unwrap())[0]["gameId"], 1);
+        assert_eq!(db.baseline_rows(0).unwrap().1.len(), 1);
+        let db = Db::init(db.conn).unwrap(); // 第二次開不會再升級
+        assert_eq!(db.record("me", &[]).unwrap(), (1, 1));
+
+        // 開發中的過渡格式（user_version 1，摘要放在 games 後面）也能升上來
+        db.conn
+            .execute_batch(
+                "DROP TABLE summaries; ALTER TABLE games ADD COLUMN game_mode TEXT; ALTER TABLE games ADD COLUMN compact TEXT;
+                 ALTER TABLE games ADD COLUMN base TEXT; UPDATE player_games SET win = NULL; PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        let db = Db::init(db.conn).unwrap();
+        assert_eq!(db.record("me", &[]).unwrap(), (1, 1));
+        assert_eq!(db.baseline_rows(0).unwrap().1.len(), 1);
+
+        // 舊版 Argus 又存了一場（沒摘要）：下次開啟時補上
+        let mut g2 = game(2, 2400, &["me"]);
+        g2["participants"][0]["win"] = json!(true);
+        db.conn.execute("INSERT INTO games VALUES('TW2_2', 2, 2400, ?1)", [g2.to_string()]).unwrap();
+        db.conn.execute("INSERT INTO player_games(puuid, match_id) VALUES('me', 'TW2_2')", []).unwrap();
+        let db = Db::init(db.conn).unwrap();
+        assert_eq!(db.record("me", &[]).unwrap(), (2, 2));
+        assert_eq!(db.compact_games("me", &[]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn readers_see_writes() {
+        let dir = std::env::temp_dir().join(format!("argus-test-{}", std::process::id()));
+        let path = dir.join("t.db");
+        let mut db = Db::open(&path).unwrap();
+        let readers = Readers::open(&path, 2).unwrap();
+        db.save_games(&[game(1, 2400, &["me"])]).unwrap();
+        assert_eq!(readers.get().record("me", &[]).unwrap().0, 1);
+        {
+            let (a, b) = (readers.get(), readers.get()); // 同時拿兩條不會互等
+            assert_eq!(a.record("me", &[]).unwrap(), b.record("me", &[]).unwrap());
+        }
+        drop((readers, db));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
