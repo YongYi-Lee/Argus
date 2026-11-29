@@ -42,7 +42,8 @@ fn bursting() -> bool {
 }
 
 /// 選卡等級（實測：開場 3 級、7 級、11 級、15 級）。重金屬地圖另外 18 級給一次「金屬」技能強化。
-const PICK_LEVELS: [u64; 4] = [3, 7, 11, 15];
+/// 21 級：等級上限平常是 18，有些場能升到 21，猜那時也給一次。沒給的話死掉時看 LOOK_MS 沒看到卡就歸零，多截幾秒而已。
+const PICK_LEVELS: [u64; 5] = [3, 7, 11, 15, 21];
 const HEAVY_METAL_LEVEL: u64 = 18;
 /// 開場在泉水，升到 3 級當下就能選：先截這麼久。
 const OPENING_MS: f64 = 60_000.0;
@@ -455,6 +456,8 @@ mod tests {
         assert_eq!(s.crossed(17, 18), 0); // 一般地圖 18 級沒有
         s.heavy_metal = true;
         assert_eq!(s.crossed(17, 18), 1); // 重金屬地圖的技能強化
+        assert_eq!(s.crossed(19, 21), 1); // 能升到 21 的場
+        assert_eq!(s.crossed(15, 21), 2); // 18、21（重金屬）
     }
 
     /// 一場的時間軸：秒 → 毫秒。
