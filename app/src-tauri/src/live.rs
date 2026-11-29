@@ -30,6 +30,28 @@ struct Geom {
 }
 static GEOM: Mutex<Option<Geom>> = Mutex::new(None);
 
+/// 覆蓋層三個部分的開關（設定檔的鏡像，背景迴圈直接讀）。
+#[derive(Default)]
+pub struct Flags {
+    augment: AtomicBool,
+    skill: AtomicBool,
+    build: AtomicBool,
+    rank: AtomicBool,
+}
+
+impl Flags {
+    pub fn set(&self, s: &crate::automation::Settings) {
+        self.augment.store(s.overlay_augment, Ordering::Relaxed);
+        self.skill.store(s.overlay_skill, Ordering::Relaxed);
+        self.build.store(s.overlay_build, Ordering::Relaxed);
+        self.rank.store(s.overlay_rank, Ordering::Relaxed);
+    }
+
+    fn any(&self) -> bool {
+        [&self.augment, &self.skill, &self.build, &self.rank].iter().any(|f| f.load(Ordering::Relaxed))
+    }
+}
+
 #[tauri::command]
 pub fn overlay_regions(rects: Vec<[f64; 4]>) {
     *REGIONS.lock().unwrap() = rects;
@@ -250,8 +272,17 @@ impl PollStats {
     }
 }
 
+/// 自己是不是死了：activePlayer 沒有這個欄位，要用 riotId 到 allPlayers 找自己。
+fn is_dead(d: &Value) -> bool {
+    let me = &d["activePlayer"]["riotId"];
+    d["allPlayers"]
+        .as_array()
+        .and_then(|ps| ps.iter().find(|p| &p["riotId"] == me))
+        .is_some_and(|p| p["isDead"].as_bool() == Some(true))
+}
+
 /// 只在遊戲中（客戶端階段 InProgress / Reconnect）讀 API，其他時候什麼都不做。
-pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<AtomicBool>, data_dir: PathBuf) {
+pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<Flags>, data_dir: PathBuf) {
     tauri::async_runtime::spawn(async move {
         let http = reqwest::Client::builder()
             .danger_accept_invalid_certs(true) // 遊戲用自簽憑證，只連 127.0.0.1
@@ -266,7 +297,7 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<AtomicBool>
             tokio::time::sleep(TICK).await;
             let Some(win) = app.get_webview_window(LABEL) else { continue };
             let in_game = matches!(phase.lock().unwrap().as_str(), "InProgress" | "Reconnect");
-            let data = if in_game && enabled.load(Ordering::Relaxed) {
+            let data = if in_game && enabled.any() {
                 let start = Instant::now();
                 let d = match http.get(URL).send().await {
                     Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
@@ -291,8 +322,9 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<AtomicBool>
                     *GEOM.lock().unwrap() = Some(Geom { x, y, scale, hwnd });
                     *crate::ocr::RECT.lock().unwrap() = Some((x, y, w, h));
                     let kiwi = d["gameData"]["gameMode"].as_str().is_some_and(|m| m.starts_with("KIWI"));
-                    crate::ocr::ACTIVE.store(kiwi, Ordering::Relaxed);
-                    crate::ocr::on_level(d["activePlayer"]["level"].as_u64().unwrap_or(0));
+                    // 海克斯資訊列關掉就不截圖辨識
+                    crate::ocr::ACTIVE.store(kiwi && enabled.augment.load(Ordering::Relaxed), Ordering::Relaxed);
+                    crate::ocr::on_level(d["activePlayer"]["level"].as_u64().unwrap_or(0), is_dead(d));
                     let _ = app.emit_to(LABEL, "live-game", d);
                     if !shown {
                         let _ = win.show(); // 穿透與否交給 spawn_hover
@@ -303,7 +335,7 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<AtomicBool>
                     *GEOM.lock().unwrap() = None;
                     crate::ocr::ACTIVE.store(false, Ordering::Relaxed);
                     if data.is_none() {
-                        crate::ocr::on_level(0); // 不在遊戲了（切到別的視窗不算，等級照記）
+                        crate::ocr::on_level(0, false); // 不在遊戲了（切到別的視窗不算，等級照記）
                     }
                     if shown {
                         let _ = win.hide();

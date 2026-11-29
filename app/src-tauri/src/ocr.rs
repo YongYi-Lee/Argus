@@ -43,26 +43,38 @@ fn bursting() -> bool {
 
 /// 選卡只在這些等級出現（實測：開場 3 級、7 級、15 級；11 級照間隔推測）。
 const PICK_LEVELS: [u64; 4] = [3, 7, 11, 15];
-/// 到了選卡等級最多截多久；看到卡時會一直延長，選好卡（覆蓋層通知）就停。
+/// 升到選卡等級後先截多久（開場在泉水就能選）；之後還沒選的話，等死掉（回泉水才能選）時再截。
+/// 看到卡時會一直延長，選好卡（覆蓋層通知）就停。
 const SCAN_MS: f64 = 60_000.0;
+/// 還沒選的海克斯有幾次：升到選卡等級 +1，選好 -1。不在遊戲時歸零。
+static PENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 主迴圈回報：自己是不是死了。
+static DEAD: AtomicBool = AtomicBool::new(false);
 const SCAN_EXTEND_MS: f64 = 15_000.0;
 /// 截圖到什麼時候（now_ms）；平常是 0，完全不截。
 static SCAN_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 上次看到的等級；不在遊戲時歸零，下一場（或 Argus 中途打開）第一次看到等級就當作剛升上去。
 static LAST_LEVEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 這次升級有沒有跨過選卡等級。
-pub fn crossed_pick_level(last: u64, now: u64) -> bool {
-    PICK_LEVELS.iter().any(|&l| last < l && l <= now)
+/// 這次升級跨過幾個選卡等級。Argus 中途打開（last = 0）時前面的大概都選過了，最多算一個。
+pub fn crossed_pick_levels(last: u64, now: u64) -> u64 {
+    let n = PICK_LEVELS.iter().filter(|&&l| last < l && l <= now).count() as u64;
+    if last == 0 { n.min(1) } else { n }
 }
 
-/// 主迴圈每秒回報等級（不在遊戲時回報 0）。升到選卡等級就開始截圖。
-pub fn on_level(level: u64) {
+/// 主迴圈每秒回報等級和是否死亡（不在遊戲時回報 0）。升到選卡等級就開始截圖。
+pub fn on_level(level: u64, dead: bool) {
     let last = LAST_LEVEL.swap(level, Ordering::Relaxed);
+    DEAD.store(dead, Ordering::Relaxed);
     if level == 0 {
         SCAN_UNTIL.store(0, Ordering::Relaxed);
-    } else if crossed_pick_level(last, level) {
-        extend_scan(SCAN_MS);
+        PENDING.store(0, Ordering::Relaxed);
+    } else {
+        let n = crossed_pick_levels(last, level);
+        if n > 0 {
+            PENDING.fetch_add(n, Ordering::Relaxed);
+            extend_scan(SCAN_MS);
+        }
     }
 }
 
@@ -71,12 +83,15 @@ fn extend_scan(ms: f64) {
 }
 
 fn scanning() -> bool {
-    now_ms() < SCAN_UNTIL.load(Ordering::Relaxed) as f64 || bursting()
+    now_ms() < SCAN_UNTIL.load(Ordering::Relaxed) as f64
+        || bursting()
+        || (PENDING.load(Ordering::Relaxed) > 0 && DEAD.load(Ordering::Relaxed))
 }
 
-/// 覆蓋層：選好卡了，停止截圖直到下一個選卡等級。
+/// 覆蓋層：選好卡了，停止截圖；還有沒選的（一次跨兩個選卡等級）就等下次死掉再截。
 #[tauri::command]
 pub fn ocr_picked() {
+    let _ = PENDING.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
     SCAN_UNTIL.store(0, Ordering::Relaxed);
     BURST_UNTIL.store(0, Ordering::Relaxed);
 }
@@ -361,13 +376,14 @@ mod tests {
 
     #[test]
     fn pick_levels() {
-        assert!(crossed_pick_level(0, 3)); // 開場
-        assert!(crossed_pick_level(0, 9)); // Argus 中途打開
-        assert!(crossed_pick_level(6, 7));
-        assert!(crossed_pick_level(10, 12)); // 一次升兩級
-        assert!(!crossed_pick_level(7, 8));
-        assert!(!crossed_pick_level(15, 18));
-        assert!(!crossed_pick_level(3, 3));
+        assert_eq!(crossed_pick_levels(0, 3), 1); // 開場
+        assert_eq!(crossed_pick_levels(0, 9), 1); // Argus 中途打開：前面的大概選過了
+        assert_eq!(crossed_pick_levels(6, 7), 1);
+        assert_eq!(crossed_pick_levels(10, 12), 1); // 一次升兩級
+        assert_eq!(crossed_pick_levels(6, 11), 2); // 跨過兩個選卡等級都沒死
+        assert_eq!(crossed_pick_levels(7, 8), 0);
+        assert_eq!(crossed_pick_levels(15, 18), 0);
+        assert_eq!(crossed_pick_levels(3, 3), 0);
     }
 
     #[test]

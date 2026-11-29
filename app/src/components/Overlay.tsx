@@ -12,6 +12,8 @@ import { AUGMENT_RARITY, augmentIcon, augmentName, itemName, loadStatic, type St
 import { clickKind, matchCards, mergeCards, pick, ranks, spacing, type Card, type OcrLine } from "../lib/augmentMatch";
 import { Img, Item } from "./Icons";
 
+type OverlaySettings = { overlayAugment: boolean; overlaySkill: boolean; overlayBuild: boolean; overlayRank: boolean };
+
 const GRADE = ["S", "A", "B", "C", "D"];
 const HOLD_MS = 1500;
 const REROLL_CHECK_MS = 1500;
@@ -73,6 +75,57 @@ function TipRow({ s, tip, big }: { s: StaticData; tip: Tip; big?: boolean }) {
   );
 }
 
+const RARITIES = [
+  { key: "", label: "全部" },
+  { key: "kSilver", label: "銀" },
+  { key: "kGold", label: "金" },
+  { key: "kPrismatic", label: "稜鏡" },
+];
+const RANK_OPEN_KEY = "overlay-rank-open";
+
+/** 這隻英雄全部海克斯的排名（跟主頁大亂鬥的強化符文表一樣），可收合、可依稀有度篩選；正在選的卡加框。 */
+function RankList({ s, build, offered }: { s: StaticData; build: MayhemBuild; offered: Set<number> }) {
+  const [open, setOpen] = useState(() => localStorage.getItem(RANK_OPEN_KEY) !== "0");
+  const [rarity, setRarity] = useState("");
+  const toggle = () =>
+    setOpen((o) => {
+      localStorage.setItem(RANK_OPEN_KEY, o ? "0" : "1");
+      return !o;
+    });
+  const rank = ranks(build.augments);
+  const rows = [...build.augments]
+    .filter((a) => !rarity || s.augments[a.id]?.rarity === rarity)
+    .sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
+  return (
+    <>
+      <div className="ov-rank-head">
+        <button className="ov-rank-title" onClick={toggle} title={open ? "收合" : "展開"}>
+          {open ? "▾" : "▸"} 海克斯排名
+        </button>
+        {open &&
+          RARITIES.map((r) => (
+            <button key={r.key} className={rarity === r.key ? "on" : ""} onClick={() => setRarity(r.key)}>
+              {r.label}
+            </button>
+          ))}
+      </div>
+      {open && (
+        <div className="ov-rank-list">
+          {rows.map((a) => (
+            <div key={a.id} className={offered.has(a.id) ? "ov-rank-row now" : "ov-rank-row"}>
+              <small>{rank.get(a.id)}</small>
+              <Img src={augmentIcon(s, a.id)} size={22} />
+              <b style={{ color: AUGMENT_RARITY[s.augments[a.id]?.rarity ?? ""] }}>{augmentName(s, a.id)}</b>
+              <em className={`g${a.tier}`}>{GRADE[a.tier] ?? "—"}</em>
+            </div>
+          ))}
+          {!rows.length && <p>沒有資料</p>}
+        </div>
+      )}
+    </>
+  );
+}
+
 type Pos = { x: number; y: number }; // 面板左上角，佔視窗寬高的比例（遊戲視窗大小變了位置也對）
 const POS_KEY = "overlay-pos";
 const loadPos = (): Record<string, Pos> => {
@@ -93,6 +146,8 @@ function Panel({ id, className, pos, onMove, children }: {
 }) {
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    // 按鈕要能點：拖曳會搶走 pointer capture，click 就到不了按鈕
+    if ((e.target as HTMLElement).closest("button")) return;
     const el = e.currentTarget;
     const r = el.getBoundingClientRect();
     const dx = e.clientX - r.left;
@@ -175,11 +230,15 @@ export function Overlay() {
   const [hidden, setHidden] = useState(false);
   const latest = useRef<Card[]>([]); // 最近一次 OCR 比對到的卡（沒過濾被骰掉的）
   cardsRef.current = cards;
+  /** 各部分的開關（主頁設定），改了後端會送 overlay-settings 過來。 */
+  const [show, setShow] = useState<OverlaySettings>({ overlayAugment: true, overlaySkill: true, overlayBuild: true, overlayRank: true });
 
   useEffect(() => {
     loadStatic().then(setS).catch(() => {});
     api.mayhemList().then(setList).catch(() => {});
+    invoke<OverlaySettings>("get_settings").then(setShow).catch(() => {});
     const offs = [
+      listen<OverlaySettings>("overlay-settings", (e) => setShow(e.payload)),
       listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),
       // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
       listen<{ at: number; lines: OcrLine[] }>("augment-ocr", (e) => {
@@ -270,15 +329,15 @@ export function Overlay() {
 
   return (
     <>
-      {cards.length > 0 && !hidden && <AugmentBars s={s} cards={cards} skip={gone.current} noBest={pending !== null} build={b} />}
-      {hint?.skill && (
+      {show.overlayAugment && cards.length > 0 && !hidden && <AugmentBars s={s} cards={cards} skip={gone.current} noBest={pending !== null} build={b} />}
+      {show.overlaySkill && hint?.skill && (
         <Panel id="skill" pos={pos.skill} onMove={move} className={hint.pending > 0 ? "ov-skill now" : "ov-skill"}>
           <span>{hint.pending > 0 ? "點" : "下一級點"}</span>
           <b className={`k${hint.skill}`}>{hint.skill}</b>
           {b && b.skillPriority.length > 0 && <small>主升 {b.skillPriority.join(" › ")}</small>}
         </Panel>
       )}
-      <Panel id="build" pos={pos.build} onMove={move} className="ov-build">
+      {show.overlayBuild && <Panel id="build" pos={pos.build} onMove={move} className="ov-build">
         <div className="ov-dmg">
           <span>敵方傷害</span>
           <div className="ov-bar">
@@ -299,7 +358,12 @@ export function Overlay() {
             {adv.tips.map((t) => <TipRow key={t.id} s={s} tip={t} />)}
           </>
         )}
-      </Panel>
+      </Panel>}
+      {show.overlayRank && b && b.augments.length > 0 && (
+        <Panel id="rank" pos={pos.rank} onMove={move} className="ov-rank">
+          <RankList s={s} build={b} offered={new Set(hidden ? [] : cards.filter((c) => !gone.current.has(c.id)).map((c) => c.id))} />
+        </Panel>
+      )}
     </>
   );
 }

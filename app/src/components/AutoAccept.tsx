@@ -19,19 +19,30 @@ const PHASES: Record<string, string> = {
 
 interface Settings {
   autoAccept: boolean;
-  overlay: boolean;
+  overlayAugment: boolean;
+  overlaySkill: boolean;
+  overlayBuild: boolean;
+  overlayRank: boolean;
 }
+
+type Part = "augment" | "skill" | "build" | "rank";
+const PARTS: { part: Part; key: keyof Settings; label: string; tip: string }[] = [
+  { part: "augment", key: "overlayAugment", label: "海克斯推薦", tip: "選海克斯時在每張卡上方顯示等級和推薦；關掉也不會截圖辨識" },
+  { part: "skill", key: "overlaySkill", label: "技能提示", tip: "提示下一級點哪個技能" },
+  { part: "build", key: "overlayBuild", label: "出裝分析", tip: "敵方物理 / 魔法傷害比例和出裝建議" },
+  { part: "rank", key: "overlayRank", label: "海克斯排名", tip: "這隻英雄全部海克斯的等級排名，可依稀有度篩選" },
+];
 
 export function AutoAccept() {
   const [phase, setPhase] = useState("");
   const [on, setOn] = useState(false);
-  const [overlay, setOverlay] = useState(true);
+  const [settings, setSettings] = useState<Settings | null>(null);
   const [last, setLast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     invoke<string>("gameflow_phase").then(setPhase).catch(() => {});
-    invoke<Settings>("get_settings").then((s) => (setOn(s.autoAccept), setOverlay(s.overlay))).catch(() => {});
+    invoke<Settings>("get_settings").then((s) => (setOn(s.autoAccept), setSettings(s))).catch(() => {});
     const offs = [
       listen<{ phase: string }>("gameflow", (e) => setPhase(e.payload.phase)),
       listen<{ waited_ms: number }>("auto-accepted", (e) =>
@@ -50,10 +61,10 @@ export function AutoAccept() {
     }
   };
 
-  const toggleOverlay = async () => {
+  const toggleOverlay = async (part: Part, enabled: boolean) => {
     setError(null);
     try {
-      setOverlay((await invoke<Settings>("set_overlay", { enabled: !overlay })).overlay);
+      setSettings(await invoke<Settings>("set_overlay", { part, enabled }));
     } catch (e) {
       setError(String(e));
     }
@@ -68,10 +79,22 @@ export function AutoAccept() {
         <input type="checkbox" role="switch" className="toggle" checked={on} onChange={toggle} />
         <span>自動接受</span>
       </label>
-      <label className="switch" title="大亂鬥：混亂遊戲中顯示技能推薦和出裝分析；遊戲要開無邊框或視窗模式">
-        <input type="checkbox" role="switch" className="toggle" checked={overlay} onChange={toggleOverlay} />
-        <span>遊戲覆蓋層</span>
-      </label>
+      {settings && (
+        <span className="sub" title="大亂鬥：混亂遊戲中顯示；遊戲要開無邊框或視窗模式">覆蓋層</span>
+      )}
+      {settings &&
+        PARTS.map(({ part, key, label, tip }) => (
+          <label key={part} className="switch" title={tip}>
+            <input
+              type="checkbox"
+              role="switch"
+              className="toggle"
+              checked={settings[key]}
+              onChange={(e) => toggleOverlay(part, e.target.checked)}
+            />
+            <span>{label}</span>
+          </label>
+        ))}
       {phase === "ReadyCheck" && (
         <>
           <button onClick={() => respond(true)}>接受</button>

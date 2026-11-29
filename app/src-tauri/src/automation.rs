@@ -19,18 +19,50 @@ const SLOW: Duration = Duration::from_secs(2);
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub auto_accept: bool,
-    /// 遊戲中覆蓋層（技能推薦、出裝分析），預設開。
-    pub overlay: bool,
+    /// 遊戲中覆蓋層的三個部分，各自開關，預設都開。
+    /// 海克斯選卡資訊列（關掉也不截圖辨識）
+    pub overlay_augment: bool,
+    /// 下一級點哪個技能
+    pub overlay_skill: bool,
+    /// 出裝分析
+    pub overlay_build: bool,
+    /// 這隻英雄全部海克斯的排名表
+    pub overlay_rank: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto_accept: false, overlay: true }
+        Self { auto_accept: false, overlay_augment: true, overlay_skill: true, overlay_build: true, overlay_rank: true }
+    }
+}
+
+impl Settings {
+    pub fn any_overlay(&self) -> bool {
+        self.overlay_augment || self.overlay_skill || self.overlay_build || self.overlay_rank
     }
 }
 
 pub fn load_settings(path: &Path) -> Settings {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let Some(v) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+        return Settings::default();
+    };
+    let mut s: Settings = serde_json::from_value(v.clone()).unwrap_or_default();
+    // 舊版只有一個 overlay 開關：新的三個沒寫過的就照舊開關
+    if let Some(old) = v.get("overlay").and_then(Value::as_bool) {
+        if v.get("overlayAugment").is_none() {
+            s.overlay_augment = old;
+        }
+        if v.get("overlaySkill").is_none() {
+            s.overlay_skill = old;
+        }
+        if v.get("overlayBuild").is_none() {
+            s.overlay_build = old;
+        }
+        if v.get("overlayRank").is_none() {
+            s.overlay_rank = old;
+        }
+    }
+    s
 }
 
 pub fn save_settings(path: &Path, s: &Settings) -> std::io::Result<()> {
@@ -176,12 +208,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         assert_eq!(load_settings(&path), Settings::default());
-        assert!(Settings::default().overlay);
-        std::fs::write(&path, r#"{"autoAccept":true}"#).unwrap(); // 舊版設定檔沒有 overlay
-        assert!(load_settings(&path).overlay);
-        save_settings(&path, &Settings { auto_accept: true, overlay: false }).unwrap();
-        assert!(load_settings(&path).auto_accept);
-        assert!(!load_settings(&path).overlay);
+        assert!(Settings::default().any_overlay());
+        std::fs::write(&path, r#"{"autoAccept":true}"#).unwrap(); // 更舊的設定檔沒有 overlay
+        assert!(load_settings(&path).overlay_build);
+        std::fs::write(&path, r#"{"autoAccept":true,"overlay":false}"#).unwrap(); // 舊版單一開關
+        assert!(!load_settings(&path).any_overlay());
+        let s = Settings { auto_accept: true, overlay_augment: false, overlay_skill: true, overlay_build: false, overlay_rank: false };
+        save_settings(&path, &s).unwrap();
+        assert_eq!(load_settings(&path), s);
         std::fs::write(&path, "壞掉的檔案").unwrap();
         assert!(!load_settings(&path).auto_accept);
         let _ = std::fs::remove_dir_all(dir);

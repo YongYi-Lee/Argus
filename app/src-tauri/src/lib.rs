@@ -33,7 +33,7 @@ struct AppState {
     static_data: tokio::sync::OnceCell<Value>,
     settings: Mutex<automation::Settings>,
     auto_accept: Arc<AtomicBool>,
-    overlay: Arc<AtomicBool>,
+    overlay: Arc<live::Flags>,
     phase: Arc<Mutex<String>>,
     /// 用 PUUID 查過的名字，這次開著的期間不重查
     names: Mutex<std::collections::HashMap<String, Summoner>>,
@@ -220,11 +220,18 @@ fn set_auto_accept(state: State<'_, AppState>, enabled: bool) -> CmdResult<autom
 }
 
 #[tauri::command]
-fn set_overlay(state: State<'_, AppState>, enabled: bool) -> CmdResult<automation::Settings> {
+fn set_overlay(app: AppHandle, state: State<'_, AppState>, part: String, enabled: bool) -> CmdResult<automation::Settings> {
     let mut s = state.settings.lock().unwrap();
-    s.overlay = enabled;
-    state.overlay.store(enabled, Ordering::Relaxed);
+    match part.as_str() {
+        "augment" => s.overlay_augment = enabled,
+        "skill" => s.overlay_skill = enabled,
+        "build" => s.overlay_build = enabled,
+        "rank" => s.overlay_rank = enabled,
+        _ => return Err(format!("不認得的覆蓋層：{part}")),
+    }
+    state.overlay.set(&s);
     automation::save_settings(&state.data_dir.join("settings.json"), &s).map_err(|e| e.to_string())?;
+    let _ = app.emit_to(live::LABEL, "overlay-settings", s.clone()); // 覆蓋層馬上跟著藏 / 顯示
     Ok(s.clone())
 }
 
@@ -458,7 +465,8 @@ pub fn run() {
                 tauri::async_runtime::spawn(import_after_game(handle.clone()));
             };
             automation::spawn(app.handle().clone(), lol_dir.clone(), dir.clone(), auto_accept.clone(), phase.clone(), on_game_end);
-            let overlay = Arc::new(AtomicBool::new(settings.overlay));
+            let overlay = Arc::new(live::Flags::default());
+            overlay.set(&settings);
             live::create_window(app.handle())?;
             live::spawn(app.handle().clone(), phase.clone(), overlay.clone(), dir.clone());
             live::spawn_hover(app.handle().clone());
