@@ -57,7 +57,13 @@ impl Sgp {
         let region = lcu.get::<RegionLocale>("/riotclient/region-locale").await?.region;
         let host = host_for(&region).ok_or_else(|| anyhow!("目前只支援台服（客戶端地區是 {region}）"))?;
         let token = lcu.get::<Token>("/entitlements/v1/token").await?.access_token;
-        let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(30)).build()?;
+        // 不設總時間逾時：一頁 200 場有十幾 MB，網路慢時 30 秒下載不完。
+        // read_timeout 是「多久沒收到任何資料」，慢慢下載不會被切掉。
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            .build()?;
         Ok(Self {
             host,
             token: Mutex::new(token),
@@ -85,10 +91,27 @@ impl Sgp {
         loop {
             self.throttle().await;
             let token = self.token.lock().await.clone();
-            let r = self.http.get(url).bearer_auth(token).query(query).send().await?;
+            let sent = self.http.get(url).bearer_auth(token).query(query).send().await;
+            let r = match sent {
+                Ok(r) => r,
+                Err(e) if is_network(&e) && attempt < MAX_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(2u64 << attempt)).await;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
             let status = r.status();
             if status.is_success() {
-                return Ok(r.json().await?);
+                match r.json().await {
+                    Ok(v) => return Ok(v),
+                    Err(e) if is_network(&e) && attempt < MAX_RETRIES => {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_secs(2u64 << attempt)).await;
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
             }
             attempt += 1;
             if attempt > MAX_RETRIES {
@@ -124,6 +147,11 @@ impl Sgp {
         let v = self.get(lcu, &url, &[]).await?;
         Ok(v.get("json").cloned().unwrap_or(v))
     }
+}
+
+/// 逾時、連不上、傳到一半斷掉：值得重試。JSON 格式錯之類的不重試。
+fn is_network(e: &reqwest::Error) -> bool {
+    e.is_timeout() || e.is_connect() || e.is_request() || e.is_body()
 }
 
 #[cfg(test)]
