@@ -15,10 +15,13 @@ const RARITIES: { key: string; label: string }[] = [
 ];
 
 const fmt = (n: number) => `${n.toFixed(2)}%`;
-const ago = (sec?: number) => {
-  if (!sec) return "";
-  const m = Math.round((Date.now() / 1000 - sec) / 60);
-  return m < 1 ? "剛剛" : m < 60 ? `${m} 分鐘前` : `${Math.round(m / 60)} 小時前`;
+/// 背景每份資料超過 24 小時就重抓（opgg.rs 的 MAX_AGE），每 10 分鐘檢查一次
+const MAX_AGE = 24 * 3600;
+const span = (m: number) => (m < 60 ? `${m} 分鐘` : `${Math.round(m / 60)} 小時`);
+const freshness = (sec: number, now: number) => {
+  const age = Math.round((now - sec) / 60);
+  const left = Math.round((sec + MAX_AGE - now) / 60);
+  return `${age < 1 ? "剛剛" : `${span(age)}前`}更新・${left < 1 ? "即將自動更新" : `約 ${span(left)}後自動更新`}`;
 };
 
 function Items({ s, ids, size = 28 }: { s: StaticData; ids: number[]; size?: number }) {
@@ -65,7 +68,7 @@ function StatTable({ s, rows, label, limit }: { s: StaticData; rows: StatRow[]; 
   );
 }
 
-function Detail({ s, champ, build, onRefresh }: { s: StaticData; champ: { id: number; key: string; tier: number; rank: number }; build: MayhemBuild; onRefresh: () => void }) {
+function Detail({ s, champ, build }: { s: StaticData; champ: { id: number; key: string; tier: number; rank: number }; build: MayhemBuild }) {
   const [rarity, setRarity] = useState("");
   const [q, setQ] = useState("");
   const spellKey = (name: string) => Number(Object.entries(s.spells).find(([, v]) => v.id === name)?.[0] ?? 0);
@@ -77,16 +80,10 @@ function Detail({ s, champ, build, onRefresh }: { s: StaticData; champ: { id: nu
       <section className="mh-card mh-head">
         <Champ s={s} id={champ.id} size={72} />
         <div className="mh-head-main">
-          <div className="row between">
-            <h2>
-              <span className={`mh-tier t${champ.tier}`}>{champ.tier}</span> {champName(s, champ.id)}
-              <span className="sub"> 第 {champ.rank} 名</span>
-            </h2>
-            <span className="sub">
-              {ago(build.fetchedAt)}更新{" "}
-              <button className="link" onClick={onRefresh}>重新抓取</button>
-            </span>
-          </div>
+          <h2>
+            <span className={`mh-tier t${champ.tier}`}>{champ.tier}</span> {champName(s, champ.id)}
+            <span className="sub"> 第 {champ.rank} 名</span>
+          </h2>
           <div className="mh-head-grid">
             <div>
               <h4>召喚師技能</h4>
@@ -154,19 +151,26 @@ export function Mayhem({ s, focus }: { s: StaticData; focus?: { id: number; n: n
   const [loading, setLoading] = useState(false);
   const [q, setQ] = useState("");
 
-  const loadList = (force = false) => {
+  // 每分鐘重算一次「幾小時前更新、幾小時後更新」
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now() / 1000), 60_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const loadList = () => {
     setListError(null);
-    api.mayhemList(force).then((l) => {
+    api.mayhemList().then((l) => {
       setList(l);
       setSel((k) => k ?? l.champions[0]?.key ?? null);
     }).catch((e) => setListError(String(e)));
   };
   useEffect(() => loadList(), []);
 
-  const loadBuild = (key: string, force = false) => {
+  const loadBuild = (key: string) => {
     setBuildError(null);
     setLoading(true);
-    api.mayhemBuild(key, force)
+    api.mayhemBuild(key)
       .then((b) => setBuilds((m) => ({ ...m, [key]: b })))
       .catch((e) => setBuildError(String(e)))
       .finally(() => setLoading(false));
@@ -211,8 +215,8 @@ export function Mayhem({ s, focus }: { s: StaticData; focus?: { id: number; n: n
       <p className="sub mh-source">
         資料來源：
         <button className="link" onClick={() => openUrl(sel ? `${OPGG}/${sel}/build` : OPGG)}>OP.GG 大亂鬥大混亂</button>
-        {list && `・${list.patch} 版・${ago(list.fetchedAt)}更新`}
-        {list && <> <button className="link" onClick={() => loadList(true)}>重新抓取</button></>}
+        {list && `・${list.patch} 版`}
+        {list?.fetchedAt && `・${freshness(list.fetchedAt, now)}`}
       </p>
       {listError && <p className="error">{listError}</p>}
       {!list && !listError && <p className="sub">讀取 OP.GG 中…</p>}
@@ -234,7 +238,7 @@ export function Mayhem({ s, focus }: { s: StaticData; focus?: { id: number; n: n
           <div className="mh-main">
             {buildError && <p className="error">{buildError}</p>}
             {loading && !build && <p className="sub">讀取 {champ ? champName(s, champ.id) : ""} 的出裝中…</p>}
-            {champ && build && <Detail s={s} champ={champ} build={build} onRefresh={() => loadBuild(champ.key, true)} />}
+            {champ && build && <Detail s={s} champ={champ} build={build} />}
           </div>
         </div>
       )}

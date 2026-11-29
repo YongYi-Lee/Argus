@@ -77,8 +77,8 @@ export const api = {
   listGames: (puuid: string, queues: number[], offset: number, limit: number) =>
     invoke<RawGame[]>("list_games", { puuid, queues, offset, limit }),
   queueCounts: (puuid: string) => invoke<QueueCount[]>("queue_counts", { puuid }),
-  mayhemList: (force = false) => invoke<MayhemList>("mayhem_list", { force }),
-  mayhemBuild: (key: string, force = false) => invoke<MayhemBuild>("mayhem_build", { key, force }),
+  mayhemList: () => invoke<MayhemList>("mayhem_list"),
+  mayhemBuild: (key: string) => invoke<MayhemBuild>("mayhem_build", { key }),
   onProgress: (cb: (p: Progress) => void): Promise<UnlistenFn> =>
     listen<Progress>("import-progress", (e) => cb(e.payload)),
 };

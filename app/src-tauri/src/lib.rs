@@ -304,16 +304,16 @@ async fn static_data(state: State<'_, AppState>) -> CmdResult<Value> {
     state.static_data.get_or_try_init(|| static_data::load(&dir)).await.cloned().map_err(err)
 }
 
-/// 大亂鬥大混亂的英雄評級（OP.GG）。
+/// 大亂鬥大混亂的英雄評級（OP.GG）。有存檔就用存檔，更新交給背景的 `opgg::refresh_loop`。
 #[tauri::command]
-async fn mayhem_list(state: State<'_, AppState>, force: bool) -> CmdResult<Value> {
-    opgg::tier_list(&state.data_dir.join("opgg"), force).await.map_err(err)
+async fn mayhem_list(state: State<'_, AppState>) -> CmdResult<Value> {
+    opgg::tier_list(&state.data_dir.join("opgg"), false).await.map_err(err)
 }
 
 /// 大亂鬥大混亂某隻英雄的出裝（OP.GG）。`key` 是 OP.GG 的英雄代號，例如 twistedfate。
 #[tauri::command]
-async fn mayhem_build(state: State<'_, AppState>, key: String, force: bool) -> CmdResult<Value> {
-    opgg::build(&state.data_dir.join("opgg"), &key, force).await.map_err(err)
+async fn mayhem_build(state: State<'_, AppState>, key: String) -> CmdResult<Value> {
+    opgg::build(&state.data_dir.join("opgg"), &key, false).await.map_err(err)
 }
 
 /// 客戶端的官方繁中佇列名稱和地圖名稱（地圖會因造型不同而換名字，例如屠戮大橋）。

@@ -207,14 +207,15 @@ pub async fn refresh_stale(dir: &Path, updated: impl Fn(&str)) -> Result<()> {
     Ok(())
 }
 
-/// App 開著就一直跑：啟動後稍等一下先抓一輪，之後每小時檢查一次有沒有過期的。
+/// App 開著就一直跑：啟動後稍等一下先抓一輪，之後每 10 分鐘檢查一次有沒有過期的
+/// （檢查只看檔案時間，不打網路；間隔短一點，畫面上「約 N 小時後更新」才準）。
 pub async fn refresh_loop(dir: std::path::PathBuf, updated: impl Fn(&str)) {
     tokio::time::sleep(Duration::from_secs(5)).await;
     loop {
         if let Err(e) = crate::perf::timed("opgg_refresh", serde_json::Value::Null, refresh_stale(&dir, &updated)).await {
             eprintln!("OP.GG 背景更新失敗：{e:#}");
         }
-        tokio::time::sleep(Duration::from_secs(3600)).await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
     }
 }
 
