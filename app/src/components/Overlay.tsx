@@ -35,7 +35,7 @@ function AugmentBars({ s, cards, skip, noBest, build }: {
   const rated = build?.augments ?? [];
   const best = noBest ? null : pick(cards, rated);
   const rank = ranks(rated);
-  const d = spacing(cards); // 卡片間距（佔畫面寬），用全部卡位算才不會因為少一張變寬
+  const d = spacing(cards, window.innerWidth / window.innerHeight); // 卡片間距（佔畫面寬），用全部卡位算才不會因為少一張變寬
   return (
     <>
       {cards.filter((c) => !skip.has(c.id)).map((c) => {
@@ -314,6 +314,23 @@ export function Overlay() {
     const m = misses(ocr, matched);
     if (m.length) invoke("ocr_miss", { texts: m }).catch(() => {});
   }, [ocr]);
+  // 資訊列出現時記覆蓋層的實際大小（實體像素），查「資訊列重疊、切一次視窗模式就好」：大小跟遊戲畫面不合就是覆蓋層沒跟著縮放
+  const shown = cards.length > 0;
+  useEffect(() => {
+    if (!shown) return;
+    const r = window.devicePixelRatio;
+    record("augment_bar", 0, true, { w: Math.round(window.innerWidth * r), h: Math.round(window.innerHeight * r), dpr: r, n: cards.length });
+  }, [shown]);
+  // 選卡至少三張：對上的卡少於三張、或中間空了卡位，而且 3 秒都一樣（不是重骰動畫）：中間那張整個沒讀到，存截圖
+  useEffect(() => {
+    if (!s || matched.length < 2) return;
+    const d = spacing(matched, window.innerWidth / window.innerHeight);
+    const slots = Math.round((matched[matched.length - 1].cx - matched[0].cx) / d) + 1;
+    if (matched.length >= Math.max(3, slots)) return;
+    const names = matched.map((c) => s.augments[c.id]?.name ?? c.id).join("-");
+    const t = setTimeout(() => invoke("ocr_miss", { texts: [`少卡-${names}`] }).catch(() => {}), 3000);
+    return () => clearTimeout(t);
+  }, [sig]);
   useEffect(() => {
     const m = matched.filter((c) => !gone.current.has(c.id));
     if (m.length) {

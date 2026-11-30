@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clickKind, matchCards, mergeCards, misses, norm, onCard, pick, ranks, score } from "./augmentMatch";
+import { clickKind, matchCards, mergeCards, misses, norm, onCard, pick, ranks, score, spacing } from "./augmentMatch";
 
 const cands = [
   { id: 1, name: "把我耍得團團轉" },
@@ -90,6 +90,19 @@ describe("augmentMatch", () => {
     expect(clickKind(cards, 0.507, 0.715, r)).toMatchObject({ kind: "reroll", card: { id: 1 } });
     expect(clickKind(cards, 0.356, 0.604, r)).toMatchObject({ kind: "pick", card: { id: 0 } });
     expect(clickKind(cards, 0.657, 0.792, r)).toBeNull();
+  });
+
+  it("counts unread slots between cards", () => {
+    const c = (cx: number) => ({ id: 0, cx, top: 0.4, h: 0.019 });
+    // 重金屬：兩張卡在左右卡位（實測 1080p）
+    expect(spacing([c(0.308), c(0.692)])).toBeCloseTo(0.192);
+    expect(spacing([c(0.308), c(0.5), c(0.692)])).toBeCloseTo(0.192);
+    // 相鄰兩張（另一張沒讀到）照原樣
+    expect(spacing([c(0.308), c(0.5)])).toBeCloseTo(0.192);
+    // 四張的排法只讀到最左、最右
+    expect(spacing([c(0.212), c(0.788)])).toBeCloseTo(0.192);
+    // 視窗模式（間距 0.178）
+    expect(spacing([c(0.322), c(0.678)])).toBeCloseTo(0.178);
   });
 
   it("picks best tier then popularity", () => {

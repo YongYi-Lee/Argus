@@ -145,10 +145,19 @@ export function mergeCards(prev: Card[], next: Card[]): Card[] {
   return [...kept, ...next].sort((a, b) => a.cx - b.cx);
 }
 
-/** 卡片間距（佔畫面寬）：相鄰卡名中心距離的中位數，當作卡寬。 */
-export function spacing(cards: Card[]): number {
+/**
+ * 卡片間距（佔畫面寬）：相鄰卡名中心距離的中位數，當作卡寬。aspect = 畫面寬 / 高。
+ * 讀到的兩張中間可能還有沒讀到的卡（例如左右兩張讀到、中間那張沒讀到），所以用卡名字高估一個間距
+ * （1080p 實測字高 0.019 畫面高、間距 0.192 畫面寬，約 18 倍），看讀到的距離是幾個間距。
+ */
+export function spacing(cards: Card[], aspect = 16 / 9): number {
   const gaps = cards.slice(1).map((c, i) => c.cx - cards[i].cx).sort((a, b) => a - b);
-  return gaps[Math.floor(gaps.length / 2)] ?? 0.12;
+  const g = gaps[Math.floor(gaps.length / 2)];
+  if (g === undefined) return 0.12;
+  const hs = cards.map((c) => c.h).sort((a, b) => a - b);
+  const est = (18 * hs[Math.floor(hs.length / 2)]) / aspect;
+  if (!(est > 0)) return g;
+  return g / Math.max(1, Math.round(g / est));
 }
 
 /**
@@ -162,7 +171,7 @@ export function onCard(cards: Card[], x: number, y: number, aspect: number): boo
 /** 點到哪張卡（沒點到卡回 null）。 */
 export function hitCard(cards: Card[], x: number, y: number, aspect: number): Card | null {
   if (!cards.length) return null;
-  const d = spacing(cards);
+  const d = spacing(cards, aspect);
   const dh = d * aspect; // 卡寬換成佔畫面高的比例
   return cards.find((c) => Math.abs(x - c.cx) < d * 0.48 && y > c.top - dh && y < c.top + dh) ?? null;
 }
@@ -174,7 +183,7 @@ export function hitCard(cards: Card[], x: number, y: number, aspect: number): Ca
 export function clickKind(cards: Card[], x: number, y: number, aspect: number): { kind: "pick" | "reroll"; card: Card } | null {
   const card = hitCard(cards, x, y, aspect);
   if (!card) return null;
-  const dh = spacing(cards) * aspect;
+  const dh = spacing(cards, aspect) * aspect;
   return { kind: y > card.top + dh * 0.78 ? "reroll" : "pick", card };
 }
 

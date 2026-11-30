@@ -244,9 +244,20 @@ fn cjk_len(s: &str) -> usize {
     s.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count()
 }
 
-/// 截圖要縮多少：OCR 字太大太小都不準，也越大越慢。4K 縮一半，1080p 不縮。
-pub fn shrink(h: u32) -> u32 {
-    if h > 1500 { 2 } else { 1 }
+/// 截圖用哪幾種縮小倍數辨識。4K 原尺寸和縮一半各讀一次再合併：兩種各有讀不到的卡名
+/// （縮一半時「力量金屬」會拆成「力」「屬」；原尺寸偶爾漏掉別張）。截圖範圍只有一條窄帶，讀兩次也很快。
+pub fn scales(h: u32) -> &'static [u32] {
+    if h > 1500 { &[1, 2] } else { &[1] }
+}
+
+/// 合併兩次辨識的結果：同一個位置（中心 x 差不到 4% 畫面寬、上緣差不到 1.2% 畫面高）已經有字就不加。
+pub fn merge_lines(out: &mut Vec<Line>, more: Vec<Line>) {
+    let center = |l: &Line| l.x + l.w / 2.0;
+    for l in more {
+        if !out.iter().any(|o| (center(o) - center(&l)).abs() < 0.04 && (o.y - l.y).abs() < 0.012) {
+            out.push(l);
+        }
+    }
 }
 
 /// BGRA 影像縮小 f 倍（f×f 取平均）。
@@ -377,13 +388,12 @@ mod win {
         let (cx, cy) = (gx + (a[0] * gw as f64) as i32, gy + (a[1] * gh as f64) as i32);
         let (cw, ch) = ((a[2] * gw as f64) as u32, (a[3] * gh as f64) as u32);
         let raw = capture(cx, cy, cw, ch)?;
-        let f = super::shrink(gh);
-        let (px, w, h) = super::downscale(&raw, cw, ch, f);
-        *super::LAST.lock().unwrap() = Some(super::Frame { px: raw, w: cw, h: ch }); // 卡名沒對上時存檔用（原始解析度）
-        let found = recognize(engine, &px, w, h).ok()?;
-        let s = f as f64;
-        Some(
-            found
+        let mut out: Vec<Line> = Vec::new();
+        for &f in super::scales(gh) {
+            let (px, w, h) = super::downscale(&raw, cw, ch, f);
+            let s = f as f64;
+            let found = recognize(engine, &px, w, h).ok()?;
+            let more: Vec<Line> = found
                 .into_iter()
                 .map(|(text, r)| Line {
                     text,
@@ -392,8 +402,11 @@ mod win {
                     w: r[2] as f64 * s / gw as f64,
                     h: r[3] as f64 * s / gh as f64,
                 })
-                .collect(),
-        )
+                .collect();
+            super::merge_lines(&mut out, more);
+        }
+        *super::LAST.lock().unwrap() = Some(super::Frame { px: raw, w: cw, h: ch }); // 卡名沒對上時存檔用（原始解析度）
+        Some(out)
     }
 }
 
@@ -475,8 +488,8 @@ mod tests {
         assert_eq!((w, h), (1, 1));
         assert_eq!(out, vec![100, 100, 100, 255]);
         assert_eq!(downscale(&px, 2, 2, 1).0, px.to_vec());
-        assert_eq!(shrink(2160), 2);
-        assert_eq!(shrink(1080), 1);
+        assert_eq!(scales(2160), &[1, 2]);
+        assert_eq!(scales(1080), &[1]);
     }
 
     /// 手動驗證 OCR 讀得到卡名：OCR_RAW=1920x1080 的 BGRA 原始檔，cargo test ocr_raw -- --ignored --nocapture
@@ -503,11 +516,22 @@ mod tests {
         let engine = win::engine().expect("OCR 語言");
         for f in [1, 2] {
             let (p, pw, ph) = downscale(px, w, h, f);
-            println!("縮 {f} 倍（{pw}x{ph}）");
+            let t = Instant::now();
+            let _ = win::recognize(&engine, &p, pw, ph).unwrap();
+            println!("縮 {f} 倍（{pw}x{ph}，{} ms）", t.elapsed().as_millis());
             for (t, _) in win::recognize(&engine, &p, pw, ph).unwrap() {
                 println!("  {t}");
             }
         }
+    }
+
+    #[test]
+    fn merge_keeps_lines_only_one_scale_read() {
+        let l = |t: &str, x: f64| Line { text: t.into(), x, y: 0.40, w: 0.05, h: 0.019 };
+        let mut out = vec![l("鞭擊金屬", 0.475), l("末日金屬", 0.667)];
+        merge_lines(&mut out, vec![l("力量金屬", 0.283), l("鞭擊金屬", 0.476)]);
+        let t: Vec<_> = out.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(t, ["鞭擊金屬", "末日金屬", "力量金屬"]);
     }
 
     #[test]
