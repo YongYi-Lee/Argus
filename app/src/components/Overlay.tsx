@@ -314,6 +314,15 @@ export function Overlay() {
     const m = misses(ocr, matched);
     if (m.length) invoke("ocr_miss", { texts: m }).catch(() => {});
   }, [ocr]);
+  // 比對結果變了就記（對上哪幾張、候選名單用哪個），查「OCR 有讀到、卻沒對上」
+  useEffect(() => {
+    if (!s || !ocr.length) return;
+    record("augment_match", 0, true, {
+      cards: matched.map((c) => s.augments[c.id]?.name ?? c.id),
+      champ: key ?? null,
+      cands: b?.augments.length ?? 0, // 0 = 這隻英雄的 OP.GG 資料還沒載到，用全部海克斯比對
+    });
+  }, [sig]);
   // 資訊列出現時記覆蓋層的實際大小（實體像素），查「資訊列重疊、切一次視窗模式就好」：大小跟遊戲畫面不合就是覆蓋層沒跟著縮放
   const shown = cards.length > 0;
   useEffect(() => {

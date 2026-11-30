@@ -153,7 +153,15 @@ static SCAN: std::sync::Mutex<Scan> = std::sync::Mutex::new(Scan {
 
 /// 主迴圈每秒回報等級和是否死亡（不在遊戲時回報 0）。
 pub fn on_level(level: u64, dead: bool) {
-    SCAN.lock().unwrap().update(level, dead, now_ms());
+    let mut s = SCAN.lock().unwrap();
+    let before = (s.level, s.dead);
+    s.update(level, dead, now_ms());
+    // 等級、死活變了才記（一場約 30 筆）：查「資訊列沒出來」時看那時有沒有在截圖、待選幾次
+    if before != (s.level, s.dead) {
+        let d = serde_json::json!({ "level": s.level, "dead": s.dead, "pending": s.pending, "metal": s.heavy_metal });
+        drop(s);
+        crate::perf::record("ocr_state", 0.0, true, d);
+    }
 }
 
 fn scanning() -> bool {
@@ -222,6 +230,57 @@ pub fn ocr_miss(texts: Vec<String>) {
             let _ = std::fs::remove_file(f);
         }
     }
+}
+
+/// 跟海克斯辨識有關的紀錄（perf.log 的 op），匯出時只挑這些。
+const OCR_OPS: [&str; 4] = ["augment_", "ocr_", "phase", "app_start"];
+
+/// 匯出辨識紀錄：perf.log 裡辨識相關的行、ocr_miss 截圖、版本和系統，打包成下載資料夾裡的 zip，
+/// 讓使用者傳回來查辨識問題。回傳 zip 路徑。
+#[tauri::command]
+pub fn export_ocr_log(app: AppHandle) -> Result<String, String> {
+    use std::io::Write;
+    use tauri::Manager;
+    let e = |e: &dyn std::fmt::Display| e.to_string();
+    let data = MISS_DIR.get().and_then(|d| d.parent()).ok_or("還沒初始化")?.to_path_buf();
+    let out_dir = app.path().download_dir().map_err(|x| e(&x))?;
+    let path = out_dir.join(format!("Argus-辨識紀錄-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).map_err(|x| e(&x))?);
+    let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    // 舊的（perf.log.1）在前，時間才連續
+    let mut log = String::new();
+    for name in ["perf.log.1", "perf.log"] {
+        let Ok(text) = std::fs::read_to_string(data.join(name)) else { continue };
+        for line in text.lines() {
+            let op = serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| v["op"].as_str().map(str::to_owned));
+            if op.is_some_and(|op| OCR_OPS.iter().any(|p| op.starts_with(p))) {
+                log.push_str(line);
+                log.push('\n');
+            }
+        }
+    }
+    zip.start_file("ocr.log", opt).map_err(|x| e(&x))?;
+    zip.write_all(log.as_bytes()).map_err(|x| e(&x))?;
+    let info = serde_json::json!({
+        "version": app.package_info().version.to_string(),
+        "debug": cfg!(debug_assertions),
+        "os": sysinfo::System::long_os_version(),
+        "exported": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        "game_rect": *RECT.lock().unwrap(),
+    });
+    zip.start_file("info.json", opt).map_err(|x| e(&x))?;
+    zip.write_all(serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes()).map_err(|x| e(&x))?;
+    if let Ok(rd) = std::fs::read_dir(data.join("ocr_miss")) {
+        for f in rd.flatten() {
+            let Ok(bytes) = std::fs::read(f.path()) else { continue };
+            zip.start_file(format!("ocr_miss/{}", f.file_name().to_string_lossy()), opt).map_err(|x| e(&x))?;
+            zip.write_all(&bytes).map_err(|x| e(&x))?;
+        }
+    }
+    zip.finish().map_err(|x| e(&x))?;
+    let _ = tauri_plugin_opener::reveal_item_in_dir(&path);
+    crate::perf::record("ocr_export", 0.0, true, serde_json::json!({ "bytes": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) }));
+    Ok(path.to_string_lossy().into_owned())
 }
 
 /// 遊戲畫面在螢幕上的位置（實體像素），主迴圈擺放覆蓋層時更新。
@@ -430,10 +489,17 @@ pub fn spawn(app: AppHandle, data_dir: std::path::PathBuf) {
         };
         let mut sent_empty = true;
         let mut last_log = Instant::now() - Duration::from_secs(60);
+        let mut was = false;
         loop {
             let rect = *RECT.lock().unwrap();
+            let on = ACTIVE.load(Ordering::Relaxed) && rect.is_some() && scanning();
+            if on != was {
+                // 開始、停止截圖（切到別的視窗不算）
+                was = on;
+                crate::perf::record("ocr_scan", 0.0, true, serde_json::json!({ "on": on, "burst": bursting() }));
+            }
             let busy = match (ACTIVE.load(Ordering::Relaxed), rect) {
-                (true, Some(r)) if scanning() && win::game_in_front() => {
+                (true, Some(r)) if on && win::game_in_front() => {
                     let start = Instant::now();
                     let at = now_ms(); // 截圖時間
                     let lines: Vec<Line> = win::lines(&engine, r)

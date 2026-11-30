@@ -42,6 +42,8 @@ describe("augmentMatch", () => {
     // 實際遇到：「溢流」每次都讀成「冫冫丿山」
     const cards = matchCards([line("吸 血 鬼", 0.3), line("冫 冫 丿 山", 0.5), line("星 界 之 軀", 0.7)], c);
     expect(cards.map((x) => x.id)).toEqual([2, 5, 3]);
+    // 也會讀成「冫笽/丿山」
+    expect(matchCards([line("吸 血 鬼", 0.3), line("冫 笽 / 丿 山", 0.5), line("星 界 之 軀", 0.7)], c).map((x) => x.id)).toEqual([2, 5, 3]);
   });
 
   it("loosens short names only inside a matched row", () => {

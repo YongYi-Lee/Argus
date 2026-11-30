@@ -549,6 +549,7 @@ pub fn run() {
             ocr::ocr_burst,
             ocr::ocr_picked,
             ocr::ocr_miss,
+            ocr::export_ocr_log,
             perf::perf_log,
             ready_check,
             coverage,

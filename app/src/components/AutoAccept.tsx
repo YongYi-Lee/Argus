@@ -70,6 +70,17 @@ export function AutoAccept() {
     }
   };
 
+  // 海克斯資訊列有問題時，把辨識紀錄和讀錯的截圖打包到下載資料夾，傳給開發者
+  const exportLog = async () => {
+    setError(null);
+    try {
+      const path = await invoke<string>("export_ocr_log");
+      setLast(`辨識紀錄已存到 ${path}`);
+    } catch (e) {
+      setError(`匯出失敗：${e}`);
+    }
+  };
+
   const respond =(accept: boolean) => invoke("ready_check", { accept }).catch((e) => setError(String(e)));
 
   return (
@@ -95,6 +106,11 @@ export function AutoAccept() {
             <span>{label}</span>
           </label>
         ))}
+      {settings && (
+        <button title="海克斯資訊列沒出來、認錯卡時按這個，把產生的 zip 傳給開發者" onClick={exportLog}>
+          匯出辨識紀錄
+        </button>
+      )}
       {phase === "ReadyCheck" && (
         <>
           <button onClick={() => respond(true)}>接受</button>

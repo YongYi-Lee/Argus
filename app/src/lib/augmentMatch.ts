@@ -65,6 +65,7 @@ export function score(line: string, name: string): number | null {
  */
 export const ALIASES: Record<string, string> = {
   冫冫丿山: "溢流",
+  冫笽丿山: "溢流",
   奏嘕曲: "奏鳴曲",
   旯起來: "亮起來",
   飠欠血: "飲血",

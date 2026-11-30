@@ -26,6 +26,7 @@ tokio = { version = "1", features = ["time", "sync", "macros"] }
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tauri-plugin-process = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
