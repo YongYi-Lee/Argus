@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clickKind, matchCards, mergeCards, norm, onCard, pick, ranks, score } from "./augmentMatch";
+import { clickKind, matchCards, mergeCards, misses, norm, onCard, pick, ranks, score } from "./augmentMatch";
 
 const cands = [
   { id: 1, name: "把我耍得團團轉" },
@@ -35,6 +35,30 @@ describe("augmentMatch", () => {
     const cards = matchCards(lines, cands);
     expect(cards.map((c) => c.id)).toEqual([1, 2, 3]);
     expect(cards[1].cx).toBeCloseTo(0.48);
+  });
+
+  it("uses the alias table for fixed misreads", () => {
+    const c = [...cands, { id: 5, name: "溢流" }];
+    // 實際遇到：「溢流」每次都讀成「冫冫丿山」
+    const cards = matchCards([line("吸 血 鬼", 0.3), line("冫 冫 丿 山", 0.5), line("星 界 之 軀", 0.7)], c);
+    expect(cards.map((x) => x.id)).toEqual([2, 5, 3]);
+  });
+
+  it("loosens short names only inside a matched row", () => {
+    const c = [...cands, { id: 6, name: "奏鳴曲" }, { id: 7, name: "飲血" }];
+    // 奏鳴曲讀成奏嘔曲、飲血拆成飠欠血：同一排有別的卡，錯 1 個字可以
+    const cards = matchCards([line("吸血鬼", 0.3), line("奏 嘔 曲", 0.5), line("飠 欠 血", 0.7)], c);
+    expect(cards.map((x) => x.id)).toEqual([2, 6, 7]);
+    // 不同高度（不在這排）不放寬
+    expect(matchCards([line("吸血鬼", 0.3), line("星界之軀", 0.5), line("奏嘔曲", 0.7, 0.3)], c).map((x) => x.id)).toEqual([2, 3]);
+    // 沒有確定的一排就不放寬
+    expect(matchCards([line("奏嘔曲", 0.3), line("飠欠血", 0.6)], c)).toEqual([]);
+  });
+
+  it("reports unmatched titles in the row", () => {
+    const lines = [line("吸血鬼", 0.3), line("星界之軀", 0.5), line("亂 碼 字", 0.7), line("說明文字", 0.5, 0.56)];
+    expect(misses(lines, matchCards(lines, cands))).toEqual(["亂碼字"]);
+    expect(misses([line("亂碼字", 0.7)], [])).toEqual([]);
   });
 
   it("ignores a single name or names at different heights", () => {

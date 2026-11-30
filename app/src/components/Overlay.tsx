@@ -9,7 +9,7 @@ import { advise, type Tip } from "../lib/buildAdvice";
 import { parseLive, type RawLive } from "../lib/live";
 import { nextSkill } from "../lib/skill";
 import { AUGMENT_RARITY, augmentIcon, augmentName, itemName, loadStatic, type StaticData } from "../lib/static";
-import { clickKind, matchCards, mergeCards, pick, ranks, spacing, type Card, type OcrLine } from "../lib/augmentMatch";
+import { clickKind, matchCards, mergeCards, misses, pick, ranks, spacing, type Card, type OcrLine } from "../lib/augmentMatch";
 import { Img, Item } from "./Icons";
 
 type OverlaySettings = { overlayAugment: boolean; overlaySkill: boolean; overlayBuild: boolean; overlayRank: boolean };
@@ -309,6 +309,11 @@ export function Overlay() {
   // 同位置讀到別張（重骰）馬上換；整排都讀不到超過 HOLD_MS 才收掉
   const sig = matched.map((c) => c.id).join();
   latest.current = matched;
+  // 同一排有像卡名卻沒對上的字（讀錯字）：後端存一張截圖，之後補對照表。同樣的字後端只存一次
+  useEffect(() => {
+    const m = misses(ocr, matched);
+    if (m.length) invoke("ocr_miss", { texts: m }).catch(() => {});
+  }, [ocr]);
   useEffect(() => {
     const m = matched.filter((c) => !gone.current.has(c.id));
     if (m.length) {

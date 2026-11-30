@@ -60,24 +60,45 @@ export function score(line: string, name: string): number | null {
 }
 
 /**
+ * OCR 固定讀錯的卡名（去掉空白符號後）→ 正確名稱。同一張卡每次都讀成一樣的錯字，直接對照最準。
+ * 新的錯法看 perf.log 的 augment_miss 和 ocr_miss 資料夾的截圖再補。
+ */
+export const ALIASES: Record<string, string> = {
+  冫冫丿山: "溢流",
+  奏嘕曲: "奏鳴曲",
+  旯起來: "亮起來",
+  飠欠血: "飲血",
+};
+
+const center = (l: OcrLine) => l.x + l.w / 2;
+/** 跟這排卡同一高度（卡名上緣差不到 1.2% 畫面高）。 */
+const sameRow = (l: OcrLine, cards: Card[]) => cards.some((c) => Math.abs(l.y - c.top) < 0.012);
+/** 這行就是某張已對上的卡（中心差不到 4% 畫面寬）。 */
+const isCard = (l: OcrLine, cards: Card[]) => cards.some((c) => Math.abs(center(l) - c.cx) < 0.04);
+
+/**
  * 從 OCR 結果找出畫面上的海克斯卡。至少要有兩張卡、而且大致在同一高度才算選卡中，
  * 避免畫面上剛好出現一個名稱（聊天、技能說明）就誤判。結果由左到右。
+ * 候選名單只用這隻英雄 OP.GG 有資料的海克斯（遊戲不會給的不列，例如沒魔力的英雄不會有「溢流」）。
  */
 export function matchCards(lines: OcrLine[], cands: Candidate[]): Card[] {
   const names = cands.map((c) => ({ id: c.id, n: norm(c.name) })).filter((c) => c.n);
   const found = new Map<number, { card: Card; d: number }>();
+  const add = (line: OcrLine, id: number, d: number) => {
+    const card = { id, cx: center(line), top: line.y, h: line.h };
+    const old = found.get(id);
+    if (!old || d < old.d) found.set(id, { card, d });
+  };
   for (const line of lines) {
-    const t = norm(line.text);
-    if (!t) continue;
+    const raw = norm(line.text);
+    if (!raw) continue;
+    const t = ALIASES[raw] ?? raw;
     let best: { id: number; d: number } | null = null;
     for (const c of names) {
       const d = score(t, c.n);
       if (d !== null && (!best || d < best.d)) best = { id: c.id, d };
     }
-    if (!best) continue;
-    const card = { id: best.id, cx: line.x + line.w / 2, top: line.y, h: line.h };
-    const old = found.get(best.id);
-    if (!old || best.d < old.d) found.set(best.id, { card, d: best.d });
+    if (best) add(line, best.id, best.d);
   }
   const cards = [...found.values()].map((f) => f.card);
   if (cards.length < 2) return [];
@@ -86,10 +107,32 @@ export function matchCards(lines: OcrLine[], cands: Candidate[]): Card[] {
     .map((c) => cards.filter((o) => Math.abs(o.top - c.top) < 0.04))
     .sort((a, b) => b.length - a.length)[0];
   if (row.length < 2) return [];
+  // 同一排還有沒對上的短名稱（2–4 個字）：已經確定是選卡畫面，放寬到錯 1 個字或 1 個拆字。
+  // 只在錯 1 的名稱剛好一個時才算，免得猜錯。
+  for (const line of lines) {
+    const t = norm(line.text);
+    if (!t || !sameRow(line, row) || isCard(line, row)) continue;
+    const near = names.filter((c) => {
+      const n = [...c.n].length;
+      return n >= 2 && n <= 4 && Math.abs([...t].length - n) <= 1 && !row.some((r) => r.id === c.id) && distance(t, c.n) <= 1;
+    });
+    if (near.length === 1) row.push({ id: near[0].id, cx: center(line), top: line.y, h: line.h });
+  }
   row.sort((a, b) => a.cx - b.cx);
   // 卡片很寬，相鄰兩張的卡名至少隔 8% 畫面寬；擠在一起的是聊天、擊殺訊息之類
   if (row.some((c, i) => i > 0 && c.cx - row[i - 1].cx < 0.08)) return [];
   return row.slice(0, 4);
+}
+
+/**
+ * 跟對上的卡同一排、像卡名（2–8 個字、有中文）卻沒對上的文字：多半是讀錯字，存截圖之後補進 ALIASES。
+ */
+export function misses(lines: OcrLine[], cards: Card[]): string[] {
+  if (cards.length < 2) return [];
+  return lines
+    .filter((l) => sameRow(l, cards) && !isCard(l, cards))
+    .map((l) => norm(l.text))
+    .filter((t) => [...t].length >= 2 && [...t].length <= 8 && /\p{Script=Han}/u.test(t));
 }
 
 /**

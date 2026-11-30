@@ -187,7 +187,12 @@ async fn cached(dir: &Path, name: &str, force: bool, fetch: impl Future<Output =
 }
 
 /// 把排名和每隻英雄超過 24 小時（或還沒抓過）的資料重抓一遍。每抓完一份就呼叫 `updated`（"list" 或英雄代號）。
-pub async fn refresh_stale(dir: &Path, updated: impl Fn(&str)) -> Result<()> {
+/// `busy()` 為 true（選角、遊戲中）就停下，剩下的等下一輪：一整輪要下載幾十 MB，不要跟遊戲搶網路。
+/// 回傳這輪是不是被中斷。
+pub async fn refresh_stale(dir: &Path, updated: impl Fn(&str), busy: impl Fn() -> bool) -> Result<bool> {
+    if busy() {
+        return Ok(true);
+    }
     let stale = !fresh(dir, "mayhem_list");
     let list = tier_list(dir, stale).await?;
     if stale {
@@ -199,24 +204,40 @@ pub async fn refresh_stale(dir: &Path, updated: impl Fn(&str)) -> Result<()> {
             continue;
         }
         tokio::time::sleep(GAP).await;
+        if busy() {
+            return Ok(true);
+        }
         match build(dir, key, true).await {
             Ok(_) => updated(key),
             Err(e) => eprintln!("OP.GG {key} 更新失敗：{e:#}"),
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// App 開著就一直跑：啟動後稍等一下先抓一輪，之後每 10 分鐘檢查一次有沒有過期的
 /// （檢查只看檔案時間，不打網路；間隔短一點，畫面上「約 N 小時後更新」才準）。
-pub async fn refresh_loop(dir: std::path::PathBuf, updated: impl Fn(&str)) {
+/// 選角、遊戲中不抓（`busy`），被中斷的那輪在 perf.log 記 paused。
+pub async fn refresh_loop(dir: std::path::PathBuf, updated: impl Fn(&str), busy: impl Fn() -> bool) {
     tokio::time::sleep(Duration::from_secs(5)).await;
     loop {
-        if let Err(e) = crate::perf::timed("opgg_refresh", serde_json::Value::Null, refresh_stale(&dir, &updated)).await {
-            eprintln!("OP.GG 背景更新失敗：{e:#}");
+        let start = std::time::Instant::now();
+        let r = refresh_stale(&dir, &updated, &busy).await;
+        let ms = crate::perf::ms_since(start);
+        match r {
+            Ok(paused) => crate::perf::record("opgg_refresh", ms, true, if paused { serde_json::json!({ "paused": true }) } else { serde_json::Value::Null }),
+            Err(e) => {
+                crate::perf::record("opgg_refresh", ms, false, serde_json::json!({ "error": format!("{e:#}") }));
+                eprintln!("OP.GG 背景更新失敗：{e:#}");
+            }
         }
         tokio::time::sleep(Duration::from_secs(600)).await;
     }
+}
+
+/// 這些階段不在背景下載 OP.GG（選角、載入、遊戲中）。
+pub fn busy_phase(phase: &str) -> bool {
+    matches!(phase, "ChampSelect" | "GameStart" | "InProgress" | "Reconnect")
 }
 
 pub async fn tier_list(dir: &Path, force: bool) -> Result<Value> {
@@ -305,6 +326,16 @@ mod tests {
         assert_eq!(v["augments"][0], json!({"id": 3075, "tier": 0, "performance": 98.77, "popular": 3.87}));
         assert_eq!(v["augments"][1]["tier"], 5);
         assert!(parse_augments("<html></html>").is_err());
+    }
+
+    #[test]
+    fn pauses_only_around_games() {
+        for p in ["ChampSelect", "GameStart", "InProgress", "Reconnect"] {
+            assert!(busy_phase(p), "{p}");
+        }
+        for p in ["", "None", "Lobby", "Matchmaking", "ReadyCheck", "WaitingForStats", "PreEndOfGame", "EndOfGame"] {
+            assert!(!busy_phase(p), "{p}");
+        }
     }
 
     /// 打真的 OP.GG：cargo test live_opgg -- --ignored --nocapture

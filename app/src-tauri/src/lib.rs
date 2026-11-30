@@ -490,11 +490,16 @@ pub fn run() {
             live::create_window(app.handle())?;
             live::spawn(app.handle().clone(), phase.clone(), overlay.clone(), dir.clone());
             live::spawn_hover(app.handle().clone());
-            ocr::spawn(app.handle().clone());
+            ocr::spawn(app.handle().clone(), dir.clone());
             let handle = app.handle().clone();
-            tauri::async_runtime::spawn(opgg::refresh_loop(dir.join("opgg"), move |key| {
-                let _ = handle.emit("mayhem-updated", key);
-            }));
+            let in_game = phase.clone();
+            tauri::async_runtime::spawn(opgg::refresh_loop(
+                dir.join("opgg"),
+                move |key| {
+                    let _ = handle.emit("mayhem-updated", key);
+                },
+                move || opgg::busy_phase(&in_game.lock().unwrap()),
+            ));
             app.manage(AppState {
                 db: Mutex::new(db),
                 readers,
@@ -543,6 +548,7 @@ pub fn run() {
             live::overlay_regions,
             ocr::ocr_burst,
             ocr::ocr_picked,
+            ocr::ocr_miss,
             perf::perf_log,
             ready_check,
             coverage,

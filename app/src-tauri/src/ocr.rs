@@ -17,9 +17,10 @@ pub struct Line {
     pub h: f64,
 }
 
-/// 截圖範圍（佔遊戲畫面的比例 x, y, 寬, 高）：只截卡名那一排。實測 4K 時卡名的上緣在畫面高度 40%、
-/// 行高 1.9%（91 次都一樣），上下各留 10% 給不同解析度的誤差。範圍小 OCR 快，也不會讀進擊殺訊息、聊天、商店。
-const AREA: [f64; 4] = [0.08, 0.30, 0.84, 0.20];
+/// 截圖範圍（佔遊戲畫面的比例 x, y, 寬, 高）：只截卡名那一排。實測 4K 時卡名的上緣在畫面高度 40.1%、
+/// 行高 1.9%（316 / 319 次都一樣），中心 x 在 21%–79%。上下各留 3% 給不同解析度的誤差。
+/// 以前截 30%–50%，會讀進商店的裝備名（30%）和卡片說明（46%–49%），商店畫面被當成選卡一直截圖。
+const AREA: [f64; 4] = [0.15, 0.37, 0.70, 0.07];
 /// 上次看起來是選卡畫面就密一點看（重骰會換卡），平常鬆一點，省 CPU。
 const FAST: Duration = Duration::from_millis(500);
 const SLOW: Duration = Duration::from_millis(1200);
@@ -58,7 +59,7 @@ const SCAN_EXTEND_MS: f64 = 15_000.0;
 /// 所以線上升級時只記「待選次數」，等死掉才截。
 ///
 /// - 開場：截到選完（最多 OPENING_MS），選完再看 AFTER_FIRST_PICK_MS，看到金屬卡就知道是重金屬地圖
-/// - 升到選卡等級：待選 +1，不截；重金屬地圖 18 級也算
+/// - 升到選卡等級：待選 +1，看 LOOK_MS（人剛好在泉水的話卡會馬上出來）；重金屬地圖 18 級也算
 /// - 死掉：有待選就截到選完（待選歸零），復活、走出泉水也照樣能選，所以不停；
 ///   沒待選的看 LOOK_MS，給不是升級給的海克斯（集滿四張卡多給一個）
 /// - 死著 LOOK_MS 都沒看到卡：其實沒得選（點卡沒偵測到之類），待選歸零
@@ -95,9 +96,10 @@ impl Scan {
         self.level = level;
         if n > 0 {
             self.pending += n;
-            if !self.opened {
-                self.until = self.until.max(now + OPENING_MS); // 開場在泉水，當下就能選
-            }
+            // 開場在泉水，當下就能選。之後升級時也可能人在泉水（剛復活、回家），選卡畫面會馬上跳出來：
+            // 看 LOOK_MS，看到卡就照常截到選完；在線上的話沒卡，等死掉再看。
+            let look = if self.opened { LOOK_MS } else { OPENING_MS };
+            self.until = self.until.max(now + look);
         }
         if dead && !self.dead {
             self.looking = true;
@@ -164,6 +166,64 @@ pub fn ocr_picked(metal: bool) {
     SCAN.lock().unwrap().picked(metal, now_ms());
     BURST_UNTIL.store(0, Ordering::Relaxed);
 }
+/// 最近一次截的圖（原始解析度、由上而下的 BGRA）和截圖時間。
+struct Frame {
+    px: Vec<u8>,
+    w: u32,
+    h: u32,
+}
+static LAST: std::sync::Mutex<Option<Frame>> = std::sync::Mutex::new(None);
+/// 存辨識失敗截圖的資料夾（data_dir/ocr_miss），只留最近 MISS_KEEP 張。
+static MISS_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+const MISS_KEEP: usize = 30;
+/// 這次開著期間存過的文字：同一種讀錯只存一張。
+static MISS_SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// BGRA（由上而下）存成 32 位元 BMP，小畫家、看圖軟體都打得開。
+fn bmp(px: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let size = 54 + px.len() as u32;
+    let mut b = Vec::with_capacity(size as usize);
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&size.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&(w as i32).to_le_bytes());
+    b.extend_from_slice(&(-(h as i32)).to_le_bytes()); // 負的 = 由上而下
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&32u16.to_le_bytes());
+    b.extend_from_slice(&[0u8; 24]); // BI_RGB、其餘填 0
+    b.extend_from_slice(px);
+    b
+}
+
+/// 覆蓋層：同一排有卡名對上，但這幾行像卡名卻沒對上（讀錯字）。把最近一張截圖存下來，之後拿來加對照表。
+#[tauri::command]
+pub fn ocr_miss(texts: Vec<String>) {
+    let texts: Vec<String> = texts.into_iter().take(4).map(|t| t.chars().take(20).collect()).collect();
+    {
+        let mut seen = MISS_SEEN.lock().unwrap();
+        if texts.iter().all(|t| seen.contains(t)) {
+            return;
+        }
+        seen.extend(texts.iter().cloned());
+    }
+    let Some(dir) = MISS_DIR.get() else { return };
+    let Some(frame) = LAST.lock().unwrap().as_ref().map(|f| bmp(&f.px, f.w, f.h)) else { return };
+    let _ = std::fs::create_dir_all(dir);
+    let safe: String = texts.join("_").chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).collect();
+    let name = format!("{}_{safe}.bmp", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let ok = std::fs::write(dir.join(&name), frame).is_ok();
+    crate::perf::record("augment_miss", 0.0, ok, serde_json::json!({ "texts": texts, "file": name }));
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        files.sort(); // 檔名開頭是時間
+        for f in &files[..files.len().saturating_sub(MISS_KEEP)] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
 /// 遊戲畫面在螢幕上的位置（實體像素），主迴圈擺放覆蓋層時更新。
 pub static RECT: std::sync::Mutex<Option<(i32, i32, u32, u32)>> = std::sync::Mutex::new(None);
 
@@ -316,9 +376,10 @@ mod win {
         let a = super::AREA;
         let (cx, cy) = (gx + (a[0] * gw as f64) as i32, gy + (a[1] * gh as f64) as i32);
         let (cw, ch) = ((a[2] * gw as f64) as u32, (a[3] * gh as f64) as u32);
-        let px = capture(cx, cy, cw, ch)?;
+        let raw = capture(cx, cy, cw, ch)?;
         let f = super::shrink(gh);
-        let (px, w, h) = super::downscale(&px, cw, ch, f);
+        let (px, w, h) = super::downscale(&raw, cw, ch, f);
+        *super::LAST.lock().unwrap() = Some(super::Frame { px: raw, w: cw, h: ch }); // 卡名沒對上時存檔用（原始解析度）
         let found = recognize(engine, &px, w, h).ok()?;
         let s = f as f64;
         Some(
@@ -344,7 +405,8 @@ pub fn exclude_from_capture(_: isize) {}
 
 /// 背景執行緒：ACTIVE 時截圖辨識，把讀到的中文行丟給覆蓋層（"augment-ocr"）。
 /// 沒讀到東西就送一次空陣列，讓覆蓋層收掉標示。
-pub fn spawn(app: AppHandle) {
+pub fn spawn(app: AppHandle, data_dir: std::path::PathBuf) {
+    let _ = MISS_DIR.set(data_dir.join("ocr_miss"));
     #[cfg(windows)]
     std::thread::spawn(move || {
         let Some(engine) = win::engine() else {
@@ -429,6 +491,34 @@ mod tests {
         }
     }
 
+    /// 拿存下來的辨識失敗截圖（ocr_miss/*.bmp）試不同縮放：OCR_BMP=檔案 cargo test ocr_bmp -- --ignored --nocapture
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn ocr_bmp() {
+        let b = std::fs::read(std::env::var("OCR_BMP").unwrap()).unwrap();
+        let w = i32::from_le_bytes(b[18..22].try_into().unwrap()) as u32;
+        let h = i32::from_le_bytes(b[22..26].try_into().unwrap()).unsigned_abs();
+        let px = &b[54..];
+        let engine = win::engine().expect("OCR 語言");
+        for f in [1, 2] {
+            let (p, pw, ph) = downscale(px, w, h, f);
+            println!("縮 {f} 倍（{pw}x{ph}）");
+            for (t, _) in win::recognize(&engine, &p, pw, ph).unwrap() {
+                println!("  {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn bmp_header() {
+        let b = bmp(&[1, 2, 3, 4, 5, 6, 7, 8], 2, 1);
+        assert_eq!(&b[..2], b"BM");
+        assert_eq!(b.len(), 62);
+        assert_eq!(i32::from_le_bytes(b[18..22].try_into().unwrap()), 2);
+        assert_eq!(i32::from_le_bytes(b[22..26].try_into().unwrap()), -1);
+    }
+
     /// 手動驗證截圖加 OCR 串得起來：cargo test ocr_screen -- --ignored --nocapture
     #[cfg(windows)]
     #[test]
@@ -496,8 +586,9 @@ mod tests {
         let mut s = Scan::default();
         s.update(3, false, 0.0);
         s.picked(false, 5.0 * S);
-        s.update(7, false, 300.0 * S); // 在線上升級：不截
-        assert!(!s.scanning(301.0 * S));
+        s.update(7, false, 300.0 * S); // 在線上升級：看一下就停
+        assert!(s.scanning(301.0 * S));
+        assert!(!s.scanning(306.0 * S));
         assert_eq!(s.pending, 1);
         s.update(7, true, 400.0 * S); // 死了
         assert!(s.scanning(401.0 * S));
@@ -533,6 +624,23 @@ mod tests {
         assert!(s.scanning(500.0 * S));
         s.update(7, true, 600.0 * S); // 下次死掉沒看到卡：歸零
         assert!(!s.scanning(606.0 * S));
+        assert_eq!(s.pending, 0);
+    }
+
+    #[test]
+    fn level_up_in_fountain_after_respawn() {
+        let mut s = Scan::default();
+        s.update(3, false, 0.0);
+        s.picked(false, 5.0 * S);
+        s.update(10, true, 400.0 * S); // 死了，沒有待選
+        assert!(!s.scanning(406.0 * S));
+        s.update(10, false, 420.0 * S); // 復活，還在泉水
+        s.update(11, false, 425.0 * S); // 剛好升到 11 級：選卡畫面馬上跳出來
+        assert!(s.scanning(426.0 * S));
+        s.cards_seen(427.0 * S);
+        assert!(s.scanning(440.0 * S)); // 慢慢想也繼續截
+        s.picked(false, 441.0 * S);
+        assert!(!s.scanning(442.0 * S));
         assert_eq!(s.pending, 0);
     }
 
