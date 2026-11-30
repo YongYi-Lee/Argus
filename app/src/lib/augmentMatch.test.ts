@@ -55,6 +55,16 @@ describe("augmentMatch", () => {
     expect(matchCards([line("奏嘔曲", 0.3), line("飠欠血", 0.6)], c)).toEqual([]);
   });
 
+  it("takes whichever scale read a card right", () => {
+    const c = [...cands, { id: 8, name: "最終型態" }, { id: 9, name: "瘋狂科學家" }, { id: 10, name: "基本功夫" }];
+    // 實際遇到（4K 兩種縮小倍數合併）：同一張卡一邊亂碼、一邊拆字
+    const a = matchCards([line("基 本 功 夫", 0.28), line("吸 血 鬼", 0.47), line("幺 攵 开 刂 省 g", 0.66), line("最 糹 冬 型 態", 0.66)], c);
+    expect(a.map((x) => x.id)).toEqual([10, 2, 8]);
+    // 五個字的名稱在同一排可以錯兩個字
+    const b = matchCards([line("基 本 功 夫", 0.28), line("吸 血 鬼", 0.47), line(", 風 王 科 學 家", 0.66), line("王 科 學 家", 0.67)], c);
+    expect(b.map((x) => x.id)).toEqual([10, 2, 9]);
+  });
+
   it("reports unmatched titles in the row", () => {
     const lines = [line("吸血鬼", 0.3), line("星界之軀", 0.5), line("亂 碼 字", 0.7), line("說明文字", 0.5, 0.56)];
     expect(misses(lines, matchCards(lines, cands))).toEqual(["亂碼字"]);

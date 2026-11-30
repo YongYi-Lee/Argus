@@ -100,21 +100,26 @@ export function matchCards(lines: OcrLine[], cands: Candidate[]): Card[] {
     }
     if (best) add(line, best.id, best.d);
   }
-  const cards = [...found.values()].map((f) => f.card);
+  // 後端會送兩種縮小倍數讀到的字，同一個位置可能對上兩個不同名稱：留錯字少的
+  const cards: Card[] = [];
+  for (const f of [...found.values()].sort((a, b) => a.d - b.d)) {
+    if (!cards.some((c) => Math.abs(c.cx - f.card.cx) < 0.04 && Math.abs(c.top - f.card.top) < 0.012)) cards.push(f.card);
+  }
   if (cards.length < 2) return [];
   // 以出現最多的高度為準，留下同一排的卡
   const row = cards
     .map((c) => cards.filter((o) => Math.abs(o.top - c.top) < 0.04))
     .sort((a, b) => b.length - a.length)[0];
   if (row.length < 2) return [];
-  // 同一排還有沒對上的短名稱（2–4 個字）：已經確定是選卡畫面，放寬到錯 1 個字或 1 個拆字。
-  // 只在錯 1 的名稱剛好一個時才算，免得猜錯。
+  // 同一排還有沒對上的字：已經確定是選卡畫面，放寬到 2–4 個字的名稱錯 1 個字（或 1 個拆字）、
+  // 5 個字以上錯 2 個（「瘋狂科學家」讀成「風王科學家」）。只在夠像的名稱剛好一個時才算，免得猜錯。
   for (const line of lines) {
     const t = norm(line.text);
     if (!t || !sameRow(line, row) || isCard(line, row)) continue;
     const near = names.filter((c) => {
       const n = [...c.n].length;
-      return n >= 2 && n <= 4 && Math.abs([...t].length - n) <= 1 && !row.some((r) => r.id === c.id) && distance(t, c.n) <= 1;
+      const max = n >= 5 ? 2 : 1;
+      return n >= 2 && Math.abs([...t].length - n) <= max && !row.some((r) => r.id === c.id) && distance(t, c.n) <= max;
     });
     if (near.length === 1) row.push({ id: near[0].id, cx: center(line), top: line.y, h: line.h });
   }

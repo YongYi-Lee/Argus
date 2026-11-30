@@ -250,11 +250,13 @@ pub fn scales(h: u32) -> &'static [u32] {
     if h > 1500 { &[1, 2] } else { &[1] }
 }
 
-/// 合併兩次辨識的結果：同一個位置（中心 x 差不到 4% 畫面寬、上緣差不到 1.2% 畫面高）已經有字就不加。
+/// 合併兩次辨識的結果：兩邊讀到的都留著，交給覆蓋層比對卡名時挑對得上的（同一張卡兩邊常常一邊讀對、
+/// 一邊讀成亂碼，在這裡猜哪個對會猜錯）。只去掉同一個位置（中心 x 差不到 4% 畫面寬、上緣差不到 1.2% 畫面高）一模一樣的字。
 pub fn merge_lines(out: &mut Vec<Line>, more: Vec<Line>) {
     let center = |l: &Line| l.x + l.w / 2.0;
+    let key = |l: &Line| l.text.split_whitespace().collect::<String>();
     for l in more {
-        if !out.iter().any(|o| (center(o) - center(&l)).abs() < 0.04 && (o.y - l.y).abs() < 0.012) {
+        if !out.iter().any(|o| (center(o) - center(&l)).abs() < 0.04 && (o.y - l.y).abs() < 0.012 && key(o) == key(&l)) {
             out.push(l);
         }
     }
@@ -514,8 +516,13 @@ mod tests {
         let h = i32::from_le_bytes(b[22..26].try_into().unwrap()).unsigned_abs();
         let px = &b[54..];
         let engine = win::engine().expect("OCR 語言");
+        let mut merged = Vec::new();
         for f in [1, 2] {
             let (p, pw, ph) = downscale(px, w, h, f);
+            let s = f as f64;
+            let more = win::recognize(&engine, &p, pw, ph).unwrap().into_iter();
+            let more = more.map(|(text, r)| Line { text, x: r[0] as f64 * s / w as f64, y: r[1] as f64 * s / h as f64 * 0.07, w: r[2] as f64 * s / w as f64, h: 0.0 });
+            merge_lines(&mut merged, more.collect());
             let t = Instant::now();
             let _ = win::recognize(&engine, &p, pw, ph).unwrap();
             println!("縮 {f} 倍（{pw}x{ph}，{} ms）", t.elapsed().as_millis());
@@ -523,15 +530,18 @@ mod tests {
                 println!("  {t}");
             }
         }
+        println!("合併：{:?}", merged.iter().map(|l| l.text.as_str()).collect::<Vec<_>>());
+        let j: Vec<_> = merged.iter().map(|l| serde_json::json!({ "text": l.text, "x": l.x, "y": l.y, "w": l.w, "h": 0.019 })).collect();
+        println!("JSON {}", serde_json::Value::from(j));
     }
 
     #[test]
     fn merge_keeps_lines_only_one_scale_read() {
         let l = |t: &str, x: f64| Line { text: t.into(), x, y: 0.40, w: 0.05, h: 0.019 };
-        let mut out = vec![l("鞭擊金屬", 0.475), l("末日金屬", 0.667)];
-        merge_lines(&mut out, vec![l("力量金屬", 0.283), l("鞭擊金屬", 0.476)]);
+        let mut out = vec![l("鞭擊金屬", 0.475), l("幺攵开刂省g", 0.667)];
+        merge_lines(&mut out, vec![l("力量金屬", 0.283), l("鞭 擊 金 屬", 0.476), l("最糹冬型態", 0.667)]);
         let t: Vec<_> = out.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(t, ["鞭擊金屬", "末日金屬", "力量金屬"]);
+        assert_eq!(t, ["鞭擊金屬", "幺攵开刂省g", "力量金屬", "最糹冬型態"]);
     }
 
     #[test]
