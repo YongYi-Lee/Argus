@@ -35,6 +35,10 @@ tokio = { version = "1", features = ["rt", "macros"] }
 [profile.dev.package."*"]
 opt-level = 2
 
+# 自己的程式碼也最佳化：卡名辨識（ocr_onnx.rs 的 CTC）沒最佳化時慢 5 倍以上，每秒一次會拖到迴圈
+[profile.dev.package.argus]
+opt-level = 2
+
 [profile.release]
 codegen-units = 1
 lto = true
@@ -44,6 +48,9 @@ strip = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Foundation", "Globalization", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams"] }
+
+# 海克斯卡名辨識試驗（PP-OCRv6，ocr_onnx.rs）：執行時才載入 onnxruntime.dll，不下載、不連結
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"

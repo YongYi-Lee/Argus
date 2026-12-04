@@ -205,6 +205,38 @@ fn bmp(px: &[u8], w: u32, h: u32) -> Vec<u8> {
     b
 }
 
+pub(crate) fn bmp_bytes(px: &[u8], w: u32, h: u32) -> Vec<u8> {
+    bmp(px, w, h)
+}
+
+/// 影子辨識（ocr_onnx）用：大亂鬥中、遊戲在前景時截卡名那一條（AREA）。
+#[cfg(windows)]
+pub(crate) struct Band {
+    /// BGRA，由上而下。
+    pub px: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    /// 截圖在遊戲畫面裡的位置（像素）。
+    pub x: f64,
+    pub y: f64,
+    /// 遊戲畫面大小（像素）。
+    pub gw: f64,
+    pub gh: f64,
+}
+
+#[cfg(windows)]
+pub(crate) fn capture_for_onnx() -> Option<Band> {
+    let (gx, gy, gw, gh) = (*RECT.lock().unwrap())?;
+    if !ACTIVE.load(Ordering::Relaxed) || !win::game_in_front() {
+        return None;
+    }
+    let a = AREA;
+    let (cx, cy) = (gx + (a[0] * gw as f64) as i32, gy + (a[1] * gh as f64) as i32);
+    let (cw, ch) = ((a[2] * gw as f64) as u32, (a[3] * gh as f64) as u32);
+    let px = win::capture(cx, cy, cw, ch)?;
+    Some(Band { px, w: cw, h: ch, x: (cx - gx) as f64, y: (cy - gy) as f64, gw: gw as f64, gh: gh as f64 })
+}
+
 /// 覆蓋層：同一排有卡名對上，但這幾行像卡名卻沒對上（讀錯字）。把最近一張截圖存下來，之後拿來加對照表。
 #[tauri::command]
 pub fn ocr_miss(texts: Vec<String>) {
@@ -233,7 +265,7 @@ pub fn ocr_miss(texts: Vec<String>) {
 }
 
 /// 跟海克斯辨識有關的紀錄（perf.log 的 op），匯出時只挑這些。
-const OCR_OPS: [&str; 4] = ["augment_", "ocr_", "phase", "app_start"];
+const OCR_OPS: [&str; 5] = ["augment_", "ocr_", "onnx_", "phase", "app_start"];
 
 /// 匯出辨識紀錄：perf.log 裡辨識相關的行、ocr_miss 截圖、版本和系統，打包成下載資料夾裡的 zip，
 /// 讓使用者傳回來查辨識問題。回傳 zip 路徑。
@@ -481,6 +513,9 @@ pub fn exclude_from_capture(_: isize) {}
 /// 沒讀到東西就送一次空陣列，讓覆蓋層收掉標示。
 pub fn spawn(app: AppHandle, data_dir: std::path::PathBuf) {
     let _ = MISS_DIR.set(data_dir.join("ocr_miss"));
+    // 試驗中的 ONNX 辨識：只在開發版、資料夾裡有模型時跑，結果只記錄不顯示
+    #[cfg(all(windows, debug_assertions))]
+    crate::ocr_onnx::spawn(data_dir.clone());
     #[cfg(windows)]
     std::thread::spawn(move || {
         let Some(engine) = win::engine() else {

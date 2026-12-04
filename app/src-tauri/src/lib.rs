@@ -4,6 +4,8 @@ pub mod import;
 pub mod lcu;
 pub mod live;
 pub mod ocr;
+#[cfg(windows)]
+pub mod ocr_onnx;
 pub mod opgg;
 pub mod perf;
 pub mod sgp;
