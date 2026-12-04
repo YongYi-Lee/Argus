@@ -9,7 +9,7 @@ import { advise, type Tip } from "../lib/buildAdvice";
 import { parseLive, type RawLive } from "../lib/live";
 import { nextSkill } from "../lib/skill";
 import { AUGMENT_RARITY, augmentIcon, augmentName, itemName, loadStatic, type StaticData } from "../lib/static";
-import { clickKind, matchCards, mergeCards, misses, pick, ranks, spacing, type Card, type OcrLine } from "../lib/augmentMatch";
+import { clickKind, mergeCards, pick, ranks, spacing, toCards, type Card, type ReadCard } from "../lib/augmentMatch";
 import { Img, Item } from "./Icons";
 import { CARD_LABEL, cardTag, loadPlaybook, onPlaybookUpdated, type PbChamp, type PlaybookState } from "../lib/playbook";
 
@@ -21,7 +21,7 @@ const REROLL_CHECK_MS = 1500;
 
 /**
  * 海克斯選卡：每張卡上方一條資訊列（圖示、名稱、推薦標籤、等級字母），跟 OP.GG 一樣。
- * 位置從 OCR 讀到的卡名推算：卡片間距當卡寬，資訊列放在卡名上方約一張卡高的地方。
+ * 位置從辨識到的卡名推算：卡片間距當卡寬，資訊列放在卡名上方約一張卡高的地方。
  * 整條滑鼠穿透，不會擋到點卡。
  */
 function AugmentBars({ s, cards, skip, noBest, build, pc }: {
@@ -266,7 +266,7 @@ export function Overlay() {
   const [list, setList] = useState<MayhemList | null>(null);
   const [raw, setRaw] = useState<RawLive | null>(null);
   const [build, setBuild] = useState<{ key: string; b: MayhemBuild } | null>(null);
-  const [ocr, setOcr] = useState<OcrLine[]>([]);
+  const [read, setRead] = useState<ReadCard[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
   const cardsRef = useRef(cards);
   const clickedAt = useRef(0); // 最後一次點卡的時間（毫秒，後端時鐘）
@@ -277,7 +277,7 @@ export function Overlay() {
   /** 剛重骰、新卡還沒讀到的卡位（x）；這段時間不顯示推薦，免得只在兩張裡選。 */
   const [pending, setPending] = useState<number | null>(null);
   const [hidden, setHidden] = useState(false);
-  const latest = useRef<Card[]>([]); // 最近一次 OCR 比對到的卡（沒過濾被骰掉的）
+  const latest = useRef<Card[]>([]); // 最近一次辨識到的卡（沒過濾被骰掉的）
   cardsRef.current = cards;
   const sRef = useRef(s); // 事件 listener 只在掛載時建一次，用 ref 拿最新的靜態資料
   sRef.current = s;
@@ -295,18 +295,9 @@ export function Overlay() {
       listen<OverlaySettings>("overlay-settings", (e) => setShow(e.payload)),
       listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),
       // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
-      listen<{ at: number; lines: OcrLine[] }>("augment-ocr", (e) => {
+      listen<{ at: number; cards: ReadCard[] }>("augment-cards", (e) => {
         if (e.payload.at < clickedAt.current) return;
-        // 截圖會截到覆蓋層自己的面板（海克斯排名的名稱會被當成卡），中心落在面板裡的文字丟掉
-        const W = window.innerWidth;
-        const H = window.innerHeight;
-        const panels = [...document.querySelectorAll(".ov-panel")].map((el) => el.getBoundingClientRect());
-        const inPanel = (l: OcrLine) => {
-          const x = (l.x + l.w / 2) * W;
-          const y = (l.y + l.h / 2) * H;
-          return panels.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
-        };
-        setOcr(e.payload.lines.filter((l) => !inPanel(l)));
+        setRead(e.payload.cards);
       }),
       // 左鍵點卡：點卡面 = 選好了，全部馬上收掉；點下面的重骰 = 只收那一張，等新卡讀到再顯示。點空白處不理會。
       listen<[number, number, number]>("overlay-click", (e) => {
@@ -353,29 +344,16 @@ export function Overlay() {
 
   const b = build && build.key === key ? build.b : null;
   const matched = useMemo(() => {
-    if (!s || !ocr.length) return [];
-    // 比對的名單：這隻英雄 OP.GG 有資料的海克斯；還沒載到就用全部
-    const ids = b?.augments.length ? b.augments.map((a) => a.id) : Object.keys(s.augments).map(Number);
-    return matchCards(ocr, ids.map((id) => ({ id, name: s.augments[id]?.name ?? "" })));
-  }, [ocr, s, b]);
-  // OCR 常常有幾幀讀不到（滑鼠移上去的卡有金框、動畫）：每個卡位分開記，讀不到的位置保留舊的，
+    if (!s || !read.length) return [];
+    // 同名的卡優先用這隻英雄 OP.GG 有資料的海克斯
+    const all = Object.keys(s.augments).map(Number).map((id) => ({ id, name: s.augments[id]?.name ?? "" }));
+    const ids = new Set(b?.augments.map((a) => a.id) ?? []);
+    return toCards(read, all.filter((c) => ids.has(c.id)), all);
+  }, [read, s, b]);
+  // 每個卡位分開記，讀不到的位置保留舊的（重骰動畫中常常整排讀不到），
   // 同位置讀到別張（重骰）馬上換；整排都讀不到超過 HOLD_MS 才收掉
   const sig = matched.map((c) => c.id).join();
   latest.current = matched;
-  // 同一排有像卡名卻沒對上的字（讀錯字）：後端存一張截圖，之後補對照表。同樣的字後端只存一次
-  useEffect(() => {
-    const m = misses(ocr, matched);
-    if (m.length) invoke("ocr_miss", { texts: m }).catch(() => {});
-  }, [ocr]);
-  // 比對結果變了就記（對上哪幾張、候選名單用哪個），查「OCR 有讀到、卻沒對上」
-  useEffect(() => {
-    if (!s || !ocr.length) return;
-    record("augment_match", 0, true, {
-      cards: matched.map((c) => s.augments[c.id]?.name ?? c.id),
-      champ: key ?? null,
-      cands: b?.augments.length ?? 0, // 0 = 這隻英雄的 OP.GG 資料還沒載到，用全部海克斯比對
-    });
-  }, [sig]);
   // 資訊列出現時記覆蓋層的實際大小（實體像素），查「資訊列重疊、切一次視窗模式就好」：大小跟遊戲畫面不合就是覆蓋層沒跟著縮放
   const shown = cards.length > 0;
   useEffect(() => {
@@ -383,16 +361,6 @@ export function Overlay() {
     const r = window.devicePixelRatio;
     record("augment_bar", 0, true, { w: Math.round(window.innerWidth * r), h: Math.round(window.innerHeight * r), dpr: r, n: cards.length });
   }, [shown]);
-  // 選卡至少三張：對上的卡少於三張、或中間空了卡位，而且 3 秒都一樣（不是重骰動畫）：中間那張整個沒讀到，存截圖
-  useEffect(() => {
-    if (!s || matched.length < 2) return;
-    const d = spacing(matched, window.innerWidth / window.innerHeight);
-    const slots = Math.round((matched[matched.length - 1].cx - matched[0].cx) / d) + 1;
-    if (matched.length >= Math.max(3, slots)) return;
-    const names = matched.map((c) => s.augments[c.id]?.name ?? c.id).join("-");
-    const t = setTimeout(() => invoke("ocr_miss", { texts: [`少卡-${names}`] }).catch(() => {}), 3000);
-    return () => clearTimeout(t);
-  }, [sig]);
   useEffect(() => {
     const m = matched.filter((c) => !gone.current.has(c.id));
     if (m.length) {

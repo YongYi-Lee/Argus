@@ -1,25 +1,13 @@
 //! 海克斯選卡辨識：遊戲 API 不給選卡資訊，只能看畫面。覆蓋層顯示中（遊戲在前景）時
-//! 截遊戲畫面中間那一塊，用 Windows 內建 OCR（繁中）讀出文字和位置，丟給覆蓋層比對海克斯名稱。
+//! 截遊戲畫面卡名那一條，用 PP-OCRv6 small 模型讀出卡名（ocr_onnx.rs），連同位置丟給覆蓋層。
 //! 覆蓋視窗本身設成不被截圖（WDA_EXCLUDEFROMCAPTURE），不然會讀到自己畫的名稱。
 
-use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
-
-/// 一行文字，位置是佔遊戲畫面寬高的比例（0–1）。
-#[derive(Serialize, Clone, Debug, PartialEq)]
-pub struct Line {
-    pub text: String,
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
+use std::time::Duration;
+use tauri::AppHandle;
 
 /// 截圖範圍（佔遊戲畫面的比例 x, y, 寬, 高）：只截卡名那一排。實測 4K 時卡名的上緣在畫面高度 40.1%、
-/// 行高 1.9%（316 / 319 次都一樣），中心 x 在 21%–79%。上下各留 3% 給不同解析度的誤差。
-/// 以前截 30%–50%，會讀進商店的裝備名（30%）和卡片說明（46%–49%），商店畫面被當成選卡一直截圖。
+/// 行高 1.9%，中心 x 在 21%–79%。上下各留 3% 給不同解析度的誤差。
 const AREA: [f64; 4] = [0.15, 0.37, 0.70, 0.07];
 /// 上次看起來是選卡畫面就密一點看（重骰會換卡），平常鬆一點，省 CPU。
 const FAST: Duration = Duration::from_millis(500);
@@ -174,18 +162,12 @@ pub fn ocr_picked(metal: bool) {
     SCAN.lock().unwrap().picked(metal, now_ms());
     BURST_UNTIL.store(0, Ordering::Relaxed);
 }
-/// 最近一次截的圖（原始解析度、由上而下的 BGRA）和截圖時間。
-struct Frame {
-    px: Vec<u8>,
-    w: u32,
-    h: u32,
-}
-static LAST: std::sync::Mutex<Option<Frame>> = std::sync::Mutex::new(None);
-/// 存辨識失敗截圖的資料夾（data_dir/ocr_miss），只留最近 MISS_KEEP 張。
+
+/// 存「差一點」截圖的資料夾（data_dir/ocr_miss）：有卡位像卡名、整排卻沒過（可能漏讀），
+/// 匯出辨識紀錄時一起打包。只留最近 MISS_KEEP 張，最多 MISS_EVERY_MS 存一張。
 static MISS_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 const MISS_KEEP: usize = 30;
-/// 這次開著期間存過的文字：同一種讀錯只存一張。
-static MISS_SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+const MISS_EVERY_MS: f64 = 60_000.0;
 
 /// BGRA（由上而下）存成 32 位元 BMP，小畫家、看圖軟體都打得開。
 fn bmp(px: &[u8], w: u32, h: u32) -> Vec<u8> {
@@ -205,56 +187,15 @@ fn bmp(px: &[u8], w: u32, h: u32) -> Vec<u8> {
     b
 }
 
-pub(crate) fn bmp_bytes(px: &[u8], w: u32, h: u32) -> Vec<u8> {
-    bmp(px, w, h)
-}
-
-/// 影子辨識（ocr_onnx）用：大亂鬥中、遊戲在前景時截卡名那一條（AREA）。
-#[cfg(windows)]
-pub(crate) struct Band {
-    /// BGRA，由上而下。
-    pub px: Vec<u8>,
-    pub w: u32,
-    pub h: u32,
-    /// 截圖在遊戲畫面裡的位置（像素）。
-    pub x: f64,
-    pub y: f64,
-    /// 遊戲畫面大小（像素）。
-    pub gw: f64,
-    pub gh: f64,
-}
-
-#[cfg(windows)]
-pub(crate) fn capture_for_onnx() -> Option<Band> {
-    let (gx, gy, gw, gh) = (*RECT.lock().unwrap())?;
-    if !ACTIVE.load(Ordering::Relaxed) || !win::game_in_front() {
-        return None;
-    }
-    let a = AREA;
-    let (cx, cy) = (gx + (a[0] * gw as f64) as i32, gy + (a[1] * gh as f64) as i32);
-    let (cw, ch) = ((a[2] * gw as f64) as u32, (a[3] * gh as f64) as u32);
-    let px = win::capture(cx, cy, cw, ch)?;
-    Some(Band { px, w: cw, h: ch, x: (cx - gx) as f64, y: (cy - gy) as f64, gw: gw as f64, gh: gh as f64 })
-}
-
-/// 覆蓋層：同一排有卡名對上，但這幾行像卡名卻沒對上（讀錯字）。把最近一張截圖存下來，之後拿來加對照表。
-#[tauri::command]
-pub fn ocr_miss(texts: Vec<String>) {
-    let texts: Vec<String> = texts.into_iter().take(4).map(|t| t.chars().take(20).collect()).collect();
-    {
-        let mut seen = MISS_SEEN.lock().unwrap();
-        if texts.iter().all(|t| seen.contains(t)) {
-            return;
-        }
-        seen.extend(texts.iter().cloned());
-    }
+/// 存一張差一點的截圖，名稱帶上每個卡位最像的卡名和分數。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn save_miss(label: &str, px: &[u8], w: u32, h: u32) {
     let Some(dir) = MISS_DIR.get() else { return };
-    let Some(frame) = LAST.lock().unwrap().as_ref().map(|f| bmp(&f.px, f.w, f.h)) else { return };
     let _ = std::fs::create_dir_all(dir);
-    let safe: String = texts.join("_").chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).collect();
+    let safe: String = label.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).take(120).collect();
     let name = format!("{}_{safe}.bmp", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-    let ok = std::fs::write(dir.join(&name), frame).is_ok();
-    crate::perf::record("augment_miss", 0.0, ok, serde_json::json!({ "texts": texts, "file": name }));
+    let ok = std::fs::write(dir.join(&name), bmp(px, w, h)).is_ok();
+    crate::perf::record("augment_miss", 0.0, ok, serde_json::json!({ "file": name }));
     if let Ok(rd) = std::fs::read_dir(dir) {
         let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
         files.sort(); // 檔名開頭是時間
@@ -265,7 +206,7 @@ pub fn ocr_miss(texts: Vec<String>) {
 }
 
 /// 跟海克斯辨識有關的紀錄（perf.log 的 op），匯出時只挑這些。
-const OCR_OPS: [&str; 5] = ["augment_", "ocr_", "onnx_", "phase", "app_start"];
+const OCR_OPS: [&str; 4] = ["augment_", "ocr_", "phase", "app_start"];
 
 /// 匯出辨識紀錄：perf.log 裡辨識相關的行、ocr_miss 截圖、版本和系統，打包成下載資料夾裡的 zip，
 /// 讓使用者傳回來查辨識問題。回傳 zip 路徑。
@@ -323,74 +264,19 @@ pub fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
-/// 像不像選卡畫面：至少兩行中文在同一高度（差不到 2%）、左右隔 8% 以上（一排卡名）。
-/// 平常畫面也常讀到中文（英雄頭上的玩家名稱），只看有沒有中文的話整場都會密集截圖。
-fn looks_like_cards(lines: &[Line]) -> bool {
-    lines.iter().enumerate().any(|(i, a)| {
-        lines[i + 1..].iter().any(|b| (a.y - b.y).abs() < 0.02 && ((a.x + a.w / 2.0) - (b.x + b.w / 2.0)).abs() >= 0.08)
-    })
-}
-
-fn cjk_len(s: &str) -> usize {
-    s.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count()
-}
-
-/// 截圖用哪幾種縮小倍數辨識。4K 原尺寸和縮一半各讀一次再合併：兩種各有讀不到的卡名
-/// （縮一半時「力量金屬」會拆成「力」「屬」；原尺寸偶爾漏掉別張）。截圖範圍只有一條窄帶，讀兩次也很快。
-pub fn scales(h: u32) -> &'static [u32] {
-    if h > 1500 { &[1, 2] } else { &[1] }
-}
-
-/// 合併兩次辨識的結果：兩邊讀到的都留著，交給覆蓋層比對卡名時挑對得上的（同一張卡兩邊常常一邊讀對、
-/// 一邊讀成亂碼，在這裡猜哪個對會猜錯）。只去掉同一個位置（中心 x 差不到 4% 畫面寬、上緣差不到 1.2% 畫面高）一模一樣的字。
-pub fn merge_lines(out: &mut Vec<Line>, more: Vec<Line>) {
-    let center = |l: &Line| l.x + l.w / 2.0;
-    let key = |l: &Line| l.text.split_whitespace().collect::<String>();
-    for l in more {
-        if !out.iter().any(|o| (center(o) - center(&l)).abs() < 0.04 && (o.y - l.y).abs() < 0.012 && key(o) == key(&l)) {
-            out.push(l);
-        }
-    }
-}
-
-/// BGRA 影像縮小 f 倍（f×f 取平均）。
-pub fn downscale(px: &[u8], w: u32, h: u32, f: u32) -> (Vec<u8>, u32, u32) {
-    if f <= 1 {
-        return (px.to_vec(), w, h);
-    }
-    let (nw, nh) = (w / f, h / f);
-    let mut out = vec![0u8; (nw * nh * 4) as usize];
-    let n = f * f;
-    for y in 0..nh {
-        for x in 0..nw {
-            let mut acc = [0u32; 4];
-            for dy in 0..f {
-                let row = ((y * f + dy) * w + x * f) as usize * 4;
-                for dx in 0..f as usize {
-                    for c in 0..4 {
-                        acc[c] += px[row + dx * 4 + c] as u32;
-                    }
-                }
-            }
-            let o = ((y * nw + x) * 4) as usize;
-            for c in 0..4 {
-                out[o + c] = (acc[c] / n) as u8;
-            }
-        }
-    }
-    (out, nw, nh)
+/// 送給覆蓋層的一張卡：名稱、卡名中心 x、上緣 y、行高（佔遊戲畫面比例）。
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct Card {
+    pub name: String,
+    pub cx: f64,
+    pub top: f64,
+    pub h: f64,
 }
 
 #[cfg(windows)]
 mod win {
-    use super::Line;
-    use windows::Globalization::Language;
-    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-    use windows::Media::Ocr::OcrEngine;
-    use windows::Security::Cryptography::CryptographicBuffer;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::*;
-    use windows::core::HSTRING;
 
     /// 從螢幕截一塊（實體像素），回傳由上而下的 BGRA。
     pub fn capture(x: i32, y: i32, w: u32, h: u32) -> Option<Vec<u8>> {
@@ -425,33 +311,6 @@ mod win {
         }
     }
 
-    pub fn engine() -> Option<OcrEngine> {
-        let lang = Language::CreateLanguage(&HSTRING::from("zh-Hant-TW")).ok()?;
-        OcrEngine::TryCreateFromLanguage(&lang).ok().or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
-    }
-
-    /// 讀出每一行文字和外框（像素）。
-    pub fn recognize(engine: &OcrEngine, px: &[u8], w: u32, h: u32) -> windows::core::Result<Vec<(String, [f32; 4])>> {
-        let buf = CryptographicBuffer::CreateFromByteArray(px)?;
-        let bmp = SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, w as i32, h as i32)?;
-        let res = engine.RecognizeAsync(&bmp)?.join()?;
-        let mut out = Vec::new();
-        for line in res.Lines()? {
-            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            for word in line.Words()? {
-                let r = word.BoundingRect()?;
-                x0 = x0.min(r.X);
-                y0 = y0.min(r.Y);
-                x1 = x1.max(r.X + r.Width);
-                y1 = y1.max(r.Y + r.Height);
-            }
-            if x1 > x0 {
-                out.push((line.Text()?.to_string(), [x0, y0, x1 - x0, y1 - y0]));
-            }
-        }
-        Ok(out)
-    }
-
     /// 覆蓋視窗不要被截到（Windows 10 2004 以後）。
     pub fn exclude_from_capture(hwnd: isize) {
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
@@ -475,31 +334,14 @@ mod win {
         }
     }
 
-    pub fn lines(engine: &OcrEngine, rect: (i32, i32, u32, u32)) -> Option<Vec<Line>> {
+    /// 截卡名那一條（AREA）：(截圖, 寬, 高, 截圖在遊戲畫面裡的 x, y)。
+    pub fn band(rect: (i32, i32, u32, u32)) -> Option<(Vec<u8>, u32, u32, f64, f64)> {
         let (gx, gy, gw, gh) = rect;
         let a = super::AREA;
         let (cx, cy) = (gx + (a[0] * gw as f64) as i32, gy + (a[1] * gh as f64) as i32);
         let (cw, ch) = ((a[2] * gw as f64) as u32, (a[3] * gh as f64) as u32);
-        let raw = capture(cx, cy, cw, ch)?;
-        let mut out: Vec<Line> = Vec::new();
-        for &f in super::scales(gh) {
-            let (px, w, h) = super::downscale(&raw, cw, ch, f);
-            let s = f as f64;
-            let found = recognize(engine, &px, w, h).ok()?;
-            let more: Vec<Line> = found
-                .into_iter()
-                .map(|(text, r)| Line {
-                    text,
-                    x: (cx - gx) as f64 / gw as f64 + r[0] as f64 * s / gw as f64,
-                    y: (cy - gy) as f64 / gh as f64 + r[1] as f64 * s / gh as f64,
-                    w: r[2] as f64 * s / gw as f64,
-                    h: r[3] as f64 * s / gh as f64,
-                })
-                .collect();
-            super::merge_lines(&mut out, more);
-        }
-        *super::LAST.lock().unwrap() = Some(super::Frame { px: raw, w: cw, h: ch }); // 卡名沒對上時存檔用（原始解析度）
-        Some(out)
+        let px = capture(cx, cy, cw, ch)?;
+        Some((px, cw, ch, (cx - gx) as f64, (cy - gy) as f64))
     }
 }
 
@@ -509,22 +351,50 @@ pub use win::exclude_from_capture;
 #[cfg(not(windows))]
 pub fn exclude_from_capture(_: isize) {}
 
-/// 背景執行緒：ACTIVE 時截圖辨識，把讀到的中文行丟給覆蓋層（"augment-ocr"）。
-/// 沒讀到東西就送一次空陣列，讓覆蓋層收掉標示。
+/// 辨識模型：第一次要截圖時才載入（約 0.5 秒），之後一直留著。
+#[cfg(windows)]
+struct Reader {
+    _env: ort::environment::Environment,
+    model: crate::ocr_onnx::Model,
+}
+
+#[cfg(windows)]
+impl Reader {
+    /// 載入模型。卡名清單（static_data 下載的）還沒有時回 Ok(None)，晚點再試。
+    fn load(models: &std::path::Path, data_dir: &std::path::Path) -> anyhow::Result<Option<Reader>> {
+        let names = crate::ocr_onnx::augment_names(data_dir);
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let env = crate::ocr_onnx::init(models)?;
+        let model = crate::ocr_onnx::Model::load(&env, &models.join(crate::ocr_onnx::MODEL_FILE), &names)?;
+        crate::perf::record("ocr_init", 0.0, true, serde_json::json!({ "names": names.len() }));
+        Ok(Some(Reader { _env: env, model }))
+    }
+}
+
+/// 背景執行緒：ACTIVE 時截圖辨識，把讀到的卡丟給覆蓋層（"augment-cards"）。
+/// 沒讀到就送一次空陣列，讓覆蓋層收掉標示。
 pub fn spawn(app: AppHandle, data_dir: std::path::PathBuf) {
     let _ = MISS_DIR.set(data_dir.join("ocr_miss"));
-    // 試驗中的 ONNX 辨識：只在開發版、資料夾裡有模型時跑，結果只記錄不顯示
-    #[cfg(all(windows, debug_assertions))]
-    crate::ocr_onnx::spawn(data_dir.clone());
     #[cfg(windows)]
     std::thread::spawn(move || {
-        let Some(engine) = win::engine() else {
-            crate::perf::record("augment_ocr", 0.0, false, serde_json::json!({ "error": "沒有可用的 OCR 語言" }));
-            return;
+        use tauri::{Emitter, Manager};
+        let models = match app.path().resource_dir() {
+            Ok(d) => d.join("ocr"),
+            Err(e) => {
+                crate::perf::record("ocr_init", 0.0, false, serde_json::json!({ "error": e.to_string() }));
+                return;
+            }
         };
+        let mut reader: Option<Reader> = None;
         let mut sent_empty = true;
-        let mut last_log = Instant::now() - Duration::from_secs(60);
         let mut was = false;
+        let mut last_key = String::new();
+        let mut last_miss = 0.0;
+        let empty = |app: &AppHandle| {
+            let _ = app.emit_to(crate::live::LABEL, "augment-cards", serde_json::json!({ "at": now_ms(), "cards": [] }));
+        };
         loop {
             let rect = *RECT.lock().unwrap();
             let on = ACTIVE.load(Ordering::Relaxed) && rect.is_some() && scanning();
@@ -533,40 +403,69 @@ pub fn spawn(app: AppHandle, data_dir: std::path::PathBuf) {
                 was = on;
                 crate::perf::record("ocr_scan", 0.0, true, serde_json::json!({ "on": on, "burst": bursting() }));
             }
-            let busy = match (ACTIVE.load(Ordering::Relaxed), rect) {
-                (true, Some(r)) if on && win::game_in_front() => {
-                    let start = Instant::now();
+            if on && reader.is_none() {
+                match Reader::load(&models, &data_dir) {
+                    Ok(r) => reader = r,
+                    Err(e) => {
+                        // 模型或 dll 壞了：記一次就不再試
+                        crate::perf::record("ocr_init", 0.0, false, serde_json::json!({ "error": e.to_string() }));
+                        return;
+                    }
+                }
+            }
+            let busy = match (rect, reader.as_mut()) {
+                (Some(r), Some(rd)) if on && win::game_in_front() => {
                     let at = now_ms(); // 截圖時間
-                    let lines: Vec<Line> = win::lines(&engine, r)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|l| cjk_len(&l.text) >= 2)
-                        .collect();
-                    let ms = crate::perf::ms_since(start);
-                    if !lines.is_empty() && last_log.elapsed() >= Duration::from_secs(3) {
-                        last_log = Instant::now();
-                        // 文字加位置（佔畫面比例 x,y,高），之後拿來校準資訊列的位置
-                        let texts: Vec<String> = lines
+                    let (gw, gh) = (r.2 as f64, r.3 as f64);
+                    let read = win::band(r).map(|(px, w, h, bx, by)| (rd.model.read(&px, w, h, bx, by, gw, gh), px, w, h));
+                    let (cards, tried, ms) = match read {
+                        Some((Ok(x), px, w, h)) => {
+                            if x.cards.is_none() && x.tried.iter().any(|s| s.ok()) && at - last_miss > MISS_EVERY_MS {
+                                // 有卡位像卡名、整排卻沒過：可能漏讀，存起來給匯出用
+                                last_miss = at;
+                                let label = x.tried.iter().map(|s| format!("{}{:.1}", s.name, s.per_char)).collect::<Vec<_>>().join("-");
+                                save_miss(&label, &px, w, h);
+                            }
+                            (x.cards.unwrap_or_default(), x.tried, x.ms)
+                        }
+                        Some((Err(e), ..)) => {
+                            crate::perf::record("ocr_error", 0.0, false, serde_json::json!({ "error": e.to_string() }));
+                            (vec![], vec![], 0.0)
+                        }
+                        None => (vec![], vec![], 0.0),
+                    };
+                    // 讀到的卡變了才記（重骰、新的一輪、卡不見）；沒讀到時附上 3 張排法每格最像哪張，查漏讀
+                    let key = cards.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("-");
+                    if key != last_key {
+                        last_key = key;
+                        let d = if cards.is_empty() {
+                            serde_json::json!({ "cards": [], "tried": tried.iter().map(|s| format!("{} {:.1}/{:.0}", s.name, s.per_char, s.margin)).collect::<Vec<_>>() })
+                        } else {
+                            serde_json::json!({
+                                "cards": cards.iter().map(|s| &s.name).collect::<Vec<_>>(),
+                                "score": cards.iter().map(|s| (s.per_char * 100.0).round() / 100.0).collect::<Vec<_>>(),
+                                "margin": cards.iter().map(|s| s.margin.round()).collect::<Vec<_>>(),
+                            })
+                        };
+                        crate::perf::record("augment_ocr", ms, true, d);
+                    }
+                    let any = !cards.is_empty();
+                    if any {
+                        let out: Vec<Card> = cards
                             .iter()
-                            .take(12)
-                            .map(|l| format!("{} @{:.3},{:.3},{:.3}", l.text, l.x + l.w / 2.0, l.y, l.h))
+                            .map(|s| Card { name: s.name.clone(), cx: s.cx, top: crate::ocr_onnx::NAME_TOP, h: crate::ocr_onnx::NAME_H })
                             .collect();
-                        crate::perf::record("augment_ocr", ms, true, serde_json::json!({ "lines": texts }));
-                    }
-                    let any = !lines.is_empty();
-                    if any || !sent_empty {
-                        let _ = app.emit_to(crate::live::LABEL, "augment-ocr", serde_json::json!({ "at": at, "lines": &lines }));
-                        sent_empty = !any;
-                    }
-                    let cards = looks_like_cards(&lines); // 像選卡畫面才密集截圖
-                    if cards {
+                        let _ = app.emit_to(crate::live::LABEL, "augment-cards", serde_json::json!({ "at": at, "cards": out }));
                         SCAN.lock().unwrap().cards_seen(now_ms()); // 還在選（慢慢想、重骰）就繼續截
+                    } else if !sent_empty {
+                        empty(&app);
                     }
-                    cards
+                    sent_empty = !any;
+                    any // 選卡畫面才密集截圖
                 }
                 _ => {
                     if !sent_empty {
-                        let _ = app.emit_to(crate::live::LABEL, "augment-ocr", serde_json::json!({ "at": now_ms(), "lines": [] }));
+                        empty(&app);
                         sent_empty = true;
                     }
                     false
@@ -576,74 +475,12 @@ pub fn spawn(app: AppHandle, data_dir: std::path::PathBuf) {
         }
     });
     #[cfg(not(windows))]
-    let _ = app;
+    let _ = (app, data_dir);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn downscale_averages_blocks() {
-        // 2×2 影像縮成 1×1：四個像素平均
-        let px = [0, 0, 0, 255, 100, 100, 100, 255, 200, 200, 200, 255, 100, 100, 100, 255];
-        let (out, w, h) = downscale(&px, 2, 2, 2);
-        assert_eq!((w, h), (1, 1));
-        assert_eq!(out, vec![100, 100, 100, 255]);
-        assert_eq!(downscale(&px, 2, 2, 1).0, px.to_vec());
-        assert_eq!(scales(2160), &[1, 2]);
-        assert_eq!(scales(1080), &[1]);
-    }
-
-    /// 手動驗證 OCR 讀得到卡名：OCR_RAW=1920x1080 的 BGRA 原始檔，cargo test ocr_raw -- --ignored --nocapture
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
-    fn ocr_raw() {
-        let px = std::fs::read(std::env::var("OCR_RAW").unwrap()).unwrap();
-        let engine = win::engine().expect("OCR 語言");
-        for l in win::recognize(&engine, &px, 1920, 1080).unwrap() {
-            println!("{:?}", l);
-        }
-    }
-
-    /// 拿存下來的辨識失敗截圖（ocr_miss/*.bmp）試不同縮放：OCR_BMP=檔案 cargo test ocr_bmp -- --ignored --nocapture
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
-    fn ocr_bmp() {
-        let b = std::fs::read(std::env::var("OCR_BMP").unwrap()).unwrap();
-        let w = i32::from_le_bytes(b[18..22].try_into().unwrap()) as u32;
-        let h = i32::from_le_bytes(b[22..26].try_into().unwrap()).unsigned_abs();
-        let px = &b[54..];
-        let engine = win::engine().expect("OCR 語言");
-        let mut merged = Vec::new();
-        for f in [1, 2] {
-            let (p, pw, ph) = downscale(px, w, h, f);
-            let s = f as f64;
-            let more = win::recognize(&engine, &p, pw, ph).unwrap().into_iter();
-            let more = more.map(|(text, r)| Line { text, x: r[0] as f64 * s / w as f64, y: r[1] as f64 * s / h as f64 * 0.07, w: r[2] as f64 * s / w as f64, h: 0.0 });
-            merge_lines(&mut merged, more.collect());
-            let t = Instant::now();
-            let _ = win::recognize(&engine, &p, pw, ph).unwrap();
-            println!("縮 {f} 倍（{pw}x{ph}，{} ms）", t.elapsed().as_millis());
-            for (t, _) in win::recognize(&engine, &p, pw, ph).unwrap() {
-                println!("  {t}");
-            }
-        }
-        println!("合併：{:?}", merged.iter().map(|l| l.text.as_str()).collect::<Vec<_>>());
-        let j: Vec<_> = merged.iter().map(|l| serde_json::json!({ "text": l.text, "x": l.x, "y": l.y, "w": l.w, "h": 0.019 })).collect();
-        println!("JSON {}", serde_json::Value::from(j));
-    }
-
-    #[test]
-    fn merge_keeps_lines_only_one_scale_read() {
-        let l = |t: &str, x: f64| Line { text: t.into(), x, y: 0.40, w: 0.05, h: 0.019 };
-        let mut out = vec![l("鞭擊金屬", 0.475), l("幺攵开刂省g", 0.667)];
-        merge_lines(&mut out, vec![l("力量金屬", 0.283), l("鞭 擊 金 屬", 0.476), l("最糹冬型態", 0.667)]);
-        let t: Vec<_> = out.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(t, ["鞭擊金屬", "幺攵开刂省g", "力量金屬", "最糹冬型態"]);
-    }
 
     #[test]
     fn bmp_header() {
@@ -652,20 +489,6 @@ mod tests {
         assert_eq!(b.len(), 62);
         assert_eq!(i32::from_le_bytes(b[18..22].try_into().unwrap()), 2);
         assert_eq!(i32::from_le_bytes(b[22..26].try_into().unwrap()), -1);
-    }
-
-    /// 手動驗證截圖加 OCR 串得起來：cargo test ocr_screen -- --ignored --nocapture
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
-    fn ocr_screen() {
-        let engine = win::engine().expect("OCR 語言");
-        let start = Instant::now();
-        let lines = win::lines(&engine, (0, 0, 3840, 2160)).expect("截圖或辨識失敗");
-        println!("{} 行，{:.0} ms", lines.len(), start.elapsed().as_millis());
-        for l in lines.iter().take(20) {
-            println!("{:?}", l);
-        }
     }
 
     #[test]
@@ -817,18 +640,4 @@ mod tests {
         assert!(!s.scanning(613.0 * S));
     }
 
-    #[test]
-    fn detects_card_row() {
-        let l = |x: f64, y: f64| Line { text: "名稱".into(), x, y, w: 0.04, h: 0.019 };
-        assert!(looks_like_cards(&[l(0.29, 0.40), l(0.48, 0.40), l(0.67, 0.40)]));
-        assert!(!looks_like_cards(&[l(0.40, 0.40)])); // 只有一個玩家名稱
-        assert!(!looks_like_cards(&[l(0.40, 0.40), l(0.42, 0.40)])); // 擠在一起
-        assert!(!looks_like_cards(&[l(0.30, 0.32), l(0.60, 0.45)])); // 不同高度
-    }
-
-    #[test]
-    fn counts_cjk() {
-        assert_eq!(cjk_len("吸血鬼 123"), 3);
-        assert_eq!(cjk_len("abc"), 0);
-    }
 }
