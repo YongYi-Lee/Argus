@@ -276,7 +276,6 @@ pub fn augment_names(data_dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn ctc_prefers_the_right_label() {
@@ -293,49 +292,5 @@ mod tests {
         let (out, w) = crop_resize(&px, 20, 10, 0.0, 0.0, 20.0, 10.0);
         assert_eq!(w, 96);
         assert!(out.iter().all(|v| (v - (100.0 / 127.5 - 1.0)).abs() < 1e-4));
-    }
-
-    /// 拿標好答案的截圖測準確率：
-    /// OCR_NAMES=<augments_zh_tw.json 所在的 data_dir> OCR_LABELS=<labels.txt> OCR_DIR=<bmp 資料夾>
-    /// cargo test --release --lib onnx_labels -- --ignored --nocapture
-    /// 模型和 dll 用 resources/ocr（或 OCR_MODELS 指定的資料夾）。
-    /// labels.txt 每行一張（照檔名排序），卡名用逗號隔開，看不到的卡寫 ?
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
-    fn onnx_labels() {
-        let v = |k: &str| PathBuf::from(std::env::var(k).unwrap());
-        let models = std::env::var("OCR_MODELS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/ocr"));
-        let env = init(&models).unwrap();
-        let names = augment_names(&v("OCR_NAMES"));
-        let labels = std::fs::read_to_string(v("OCR_LABELS")).unwrap();
-        let mut files: Vec<_> = std::fs::read_dir(v("OCR_DIR")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "bmp")).collect();
-        files.sort();
-        let mut m = Model::load(&env, &models.join(MODEL_FILE), &names).unwrap();
-        let (mut ok, mut tot, mut ms) = (0, 0, Vec::new());
-        for (f, lab) in files.iter().zip(labels.lines()) {
-            let b = std::fs::read(f).unwrap();
-            let w = i32::from_le_bytes(b[18..22].try_into().unwrap()) as u32;
-            let h = i32::from_le_bytes(b[22..26].try_into().unwrap()).unsigned_abs();
-            // 截圖是 4K 遊戲畫面的 AREA 那一條
-            let r = m.read(&b[54..], w, h, 0.15 * 3840.0, 0.37 * 2160.0, 3840.0, 2160.0).unwrap();
-            ms.push(r.ms);
-            let want: Vec<&str> = lab.split(',').collect();
-            let tried: Vec<String> = r.tried.iter().map(|s| format!("{}{:.1}/{:.0}", s.name, s.per_char, s.margin)).collect();
-            let got: Vec<String> = r.cards.map(|c| c.into_iter().map(|s| s.name).collect()).unwrap_or_default();
-            for (i, n) in want.iter().enumerate() {
-                if *n == "?" {
-                    continue;
-                }
-                tot += 1;
-                if got.get(i).is_some_and(|g| g == n) {
-                    ok += 1;
-                } else {
-                    println!("  {}: 要 {n}，讀到 {got:?}（3 張排法：{tried:?}）", f.file_name().unwrap().to_string_lossy());
-                }
-            }
-        }
-        ms.sort_by(f64::total_cmp);
-        println!("{ok}/{tot}，每張截圖 {:.1} ms（中位數）", ms[ms.len() / 2]);
     }
 }
