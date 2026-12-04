@@ -11,6 +11,7 @@ import { nextSkill } from "../lib/skill";
 import { AUGMENT_RARITY, augmentIcon, augmentName, itemName, loadStatic, type StaticData } from "../lib/static";
 import { clickKind, matchCards, mergeCards, misses, pick, ranks, spacing, type Card, type OcrLine } from "../lib/augmentMatch";
 import { Img, Item } from "./Icons";
+import { CARD_LABEL, cardTag, loadPlaybook, onPlaybookUpdated, type PbChamp, type PlaybookState } from "../lib/playbook";
 
 type OverlaySettings = { overlayAugment: boolean; overlaySkill: boolean; overlayBuild: boolean; overlayRank: boolean };
 
@@ -23,7 +24,7 @@ const REROLL_CHECK_MS = 1500;
  * 位置從 OCR 讀到的卡名推算：卡片間距當卡寬，資訊列放在卡名上方約一張卡高的地方。
  * 整條滑鼠穿透，不會擋到點卡。
  */
-function AugmentBars({ s, cards, skip, noBest, build }: {
+function AugmentBars({ s, cards, skip, noBest, build, pc }: {
   s: StaticData;
   cards: Card[];
   /** 剛被骰掉、新卡還沒讀到的卡：不畫。 */
@@ -31,6 +32,8 @@ function AugmentBars({ s, cards, skip, noBest, build }: {
   /** 有卡位在等新卡時不標推薦，免得只在剩下的卡裡選。 */
   noBest: boolean;
   build: MayhemBuild | null;
+  /** 這隻英雄的套路（mayhem-playbook），沒有就不標 */
+  pc?: PbChamp;
 }) {
   const rated = build?.augments ?? [];
   const best = noBest ? null : pick(cards, rated);
@@ -54,11 +57,57 @@ function AugmentBars({ s, cards, skip, noBest, build }: {
             </span>
             <b>{augmentName(s, c.id)}</b>
             {c.id === best && <i>推薦</i>}
+            <PbTag pc={pc} id={c.id} />
             {rank.has(c.id) && <small>{rank.get(c.id)}/{rated.length}</small>}
             <em className={`g${a?.tier ?? 5}`}>{grade}</em>
           </div>
         );
       })}
+    </>
+  );
+}
+
+/** 資訊列上的套路標籤：核心（第幾套）、可接、萬用、別拿。 */
+function PbTag({ pc, id }: { pc?: PbChamp; id: number }) {
+  const t = cardTag(pc, id);
+  if (!pc || !t.kind) return null;
+  const theme = t.theme != null ? pc.themes[t.theme] : null;
+  const text = t.kind === "core" || t.kind === "follow" ? `${CARD_LABEL[t.kind]}・${theme?.name ?? ""}` : CARD_LABEL[t.kind];
+  return <u className={`ov-pb ${t.kind}`}>{text}</u>;
+}
+
+const PB_OPEN_KEY = "overlay-playbook-open";
+
+/** 這隻英雄的套路：開局卡、核心卡、出裝。正在選的卡屬於哪一套，那套就亮起來。 */
+function PlaybookPanel({ s, pc, offered }: { s: StaticData; pc: PbChamp; offered: number[] }) {
+  const [open, setOpen] = useState(() => localStorage.getItem(PB_OPEN_KEY) !== "0");
+  const toggle = () =>
+    setOpen((o) => {
+      localStorage.setItem(PB_OPEN_KEY, o ? "0" : "1");
+      return !o;
+    });
+  const hot = new Set(offered.map((id) => cardTag(pc, id)).filter((t) => t.kind === "core" || t.kind === "follow").map((t) => t.theme));
+  return (
+    <>
+      <button className="ov-pb-title" onClick={toggle} title={open ? "收合" : "展開"}>
+        {open ? "▾" : "▸"} 套路
+      </button>
+      {open && pc.themes.map((t, i) => (
+        <div key={i} className={hot.has(i) ? "ov-pb-theme now" : "ov-pb-theme"}>
+          <b>{t.name}</b>
+          <div className="ov-pb-augs">
+            {[t.opener, ...t.core.filter((id) => id !== t.opener)].map((id) => (
+              <Img key={id} src={augmentIcon(s, Number(id))} size={20} />
+            ))}
+          </div>
+          {t.build && (
+            <div className="ov-pb-items">
+              {t.build.order.map((id) => <Item key={id} s={s} id={id} size={22} />)}
+            </div>
+          )}
+        </div>
+      ))}
+      {open && !pc.themes.length && <p className="ov-pb-none">沒有明顯的套路，拿萬用好卡</p>}
     </>
   );
 }
@@ -234,12 +283,15 @@ export function Overlay() {
   sRef.current = s;
   /** 各部分的開關（主頁設定），改了後端會送 overlay-settings 過來。 */
   const [show, setShow] = useState<OverlaySettings>({ overlayAugment: true, overlaySkill: true, overlayBuild: true, overlayRank: true });
+  const [pb, setPb] = useState<PlaybookState | null>(null);
 
   useEffect(() => {
     loadStatic().then(setS).catch(() => {});
+    loadPlaybook().then(setPb).catch(() => {});
     api.mayhemList().then(setList).catch(() => {});
     invoke<OverlaySettings>("get_settings").then(setShow).catch(() => {});
     const offs = [
+      onPlaybookUpdated(setPb),
       listen<OverlaySettings>("overlay-settings", (e) => setShow(e.payload)),
       listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),
       // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
@@ -292,6 +344,7 @@ export function Overlay() {
 
   const game = useMemo(() => (raw && s ? parseLive(raw, s) : null), [raw, s]);
   const key = list?.champions.find((c) => c.id === game?.me.champ)?.key;
+  const pc = game ? pb?.data?.champs[String(game.me.champ)] : undefined;
 
   useEffect(() => {
     if (!key || build?.key === key) return;
@@ -371,10 +424,11 @@ export function Overlay() {
   const hint = b ? nextSkill(b.skillOrder, b.skillPriority, game.levels, game.me.level) : null;
   const adv = advise(s, game.me, game.enemies, b);
   const phys = Math.round(adv.physical * 100);
+  const offered = hidden ? [] : cards.filter((c) => !gone.current.has(c.id)).map((c) => c.id);
 
   return (
     <>
-      {show.overlayAugment && cards.length > 0 && !hidden && <AugmentBars s={s} cards={cards} skip={gone.current} noBest={pending !== null} build={b} />}
+      {show.overlayAugment && cards.length > 0 && !hidden && <AugmentBars s={s} cards={cards} skip={gone.current} noBest={pending !== null} build={b} pc={pc} />}
       {show.overlaySkill && hint?.skill && (
         <Panel id="skill" pos={pos.skill} onMove={move} className={hint.pending > 0 ? "ov-skill now" : "ov-skill"}>
           <span>{hint.pending > 0 ? "點" : "下一級點"}</span>
@@ -406,7 +460,12 @@ export function Overlay() {
       </Panel>}
       {show.overlayRank && b && b.augments.length > 0 && (
         <Panel id="rank" pos={pos.rank} onMove={move} className="ov-rank">
-          <RankList s={s} build={b} offered={new Set(hidden ? [] : cards.filter((c) => !gone.current.has(c.id)).map((c) => c.id))} />
+          <RankList s={s} build={b} offered={new Set(offered)} />
+        </Panel>
+      )}
+      {show.overlayRank && pc && (
+        <Panel id="playbook" pos={pos.playbook} onMove={move} className="ov-playbook">
+          <PlaybookPanel s={s} pc={pc} offered={offered} />
         </Panel>
       )}
     </>

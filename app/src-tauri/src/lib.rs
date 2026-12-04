@@ -7,6 +7,7 @@ pub mod ocr;
 #[cfg(windows)]
 pub mod ocr_onnx;
 pub mod opgg;
+pub mod playbook;
 pub mod perf;
 pub mod sgp;
 pub mod static_data;
@@ -345,6 +346,14 @@ async fn mayhem_build(state: State<'_, AppState>, key: String) -> CmdResult<Valu
     opgg::build(&state.data_dir.join("opgg"), &key, false).await.map_err(err)
 }
 
+/// 大亂鬥：混亂的套路（mayhem-playbook 每天發布）。只讀存檔，更新交給背景的 `playbook::refresh_loop`。
+/// 檔案約 1 MB，在背景執行緒解析，不卡主執行緒。
+#[tauri::command]
+async fn playbook(state: State<'_, AppState>) -> CmdResult<Value> {
+    let dir = state.data_dir.join("playbook");
+    tauri::async_runtime::spawn_blocking(move || playbook::load(&dir)).await.map_err(|e| e.to_string())?.map_err(err)
+}
+
 /// 客戶端的官方繁中佇列名稱和地圖名稱（地圖會因造型不同而換名字，例如屠戮大橋）。
 /// 有連線就從客戶端抓並存檔，沒連線就用上次存的。
 #[tauri::command]
@@ -502,6 +511,15 @@ pub fn run() {
                 },
                 move || opgg::busy_phase(&in_game.lock().unwrap()),
             ));
+            let handle = app.handle().clone();
+            let in_game = phase.clone();
+            tauri::async_runtime::spawn(playbook::refresh_loop(
+                dir.join("playbook"),
+                move || {
+                    let _ = handle.emit("playbook-updated", ());
+                },
+                move || opgg::busy_phase(&in_game.lock().unwrap()),
+            ));
             app.manage(AppState {
                 db: Mutex::new(db),
                 readers,
@@ -539,6 +557,7 @@ pub fn run() {
             static_data,
             mayhem_list,
             mayhem_build,
+            playbook,
             client_names,
             gameflow_phase,
             current_game,

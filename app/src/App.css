@@ -1280,3 +1280,84 @@ button.danger {
   display: flex;
   flex-direction: column;
 }
+
+/* 套路（mayhem-playbook） */
+.pb h3 small {
+  font-weight: 400;
+  font-size: 12px;
+}
+.pb-theme {
+  border-top: 1px solid var(--panel-2);
+  padding: 10px 0 4px;
+}
+.pb-theme h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 600;
+}
+.pb-theme h4 small {
+  font-weight: 400;
+  font-size: 11px;
+}
+.pb-goal {
+  margin: 0 0 6px;
+  color: var(--sub);
+}
+.pb-how {
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border-left: 3px solid #4fa3ff;
+  background: var(--panel-2);
+  border-radius: 6px;
+}
+.pb-syn {
+  margin: 0 0 6px;
+  color: #e5b64c;
+  font-size: 13px;
+}
+.pb-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 4px 0;
+}
+.pb-row > .k {
+  width: 64px;
+  flex: none;
+  color: var(--sub);
+  padding-top: 3px;
+  font-size: 12px;
+}
+.pb-augs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pb-aug {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px 1px 1px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  font-size: 13px;
+}
+.pb-aug b {
+  font-size: 12px;
+  font-weight: 500;
+}
+.pb-aug small {
+  font-size: 11px;
+  color: #e5b64c;
+}
+.pb .pos {
+  color: #4fd08b;
+}
+.pb .neg {
+  color: #ff6b6b;
+}
+.pb-note {
+  margin: 0 0 4px 72px;
+  font-size: 12px;
+}

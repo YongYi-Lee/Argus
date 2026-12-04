@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type MayhemBuild, type MayhemList, type StatRow } from "../api";
 import { AUGMENT_RARITY, augmentName, champName, itemName, type StaticData } from "../lib/static";
 import { Augment, Champ, Item, Spell } from "./Icons";
+import { PlaybookSection } from "./PlaybookSection";
+import { loadPlaybook, onPlaybookUpdated, type PlaybookState } from "../lib/playbook";
 
 const OPGG = "https://op.gg/zh-tw/lol/modes/aram-mayhem";
 const AUG_GRADE = ["S", "A", "B", "C", "D"];
@@ -68,7 +70,7 @@ function StatTable({ s, rows, label, limit }: { s: StaticData; rows: StatRow[]; 
   );
 }
 
-function Detail({ s, champ, build }: { s: StaticData; champ: { id: number; key: string; tier: number; rank: number }; build: MayhemBuild }) {
+function Detail({ s, champ, build, pb }: { s: StaticData; champ: { id: number; key: string; tier: number; rank: number }; build: MayhemBuild; pb: PlaybookState | null }) {
   const [rarity, setRarity] = useState("");
   const [q, setQ] = useState("");
   const spellKey = (name: string) => Number(Object.entries(s.spells).find(([, v]) => v.id === name)?.[0] ?? 0);
@@ -106,6 +108,8 @@ function Detail({ s, champ, build }: { s: StaticData; champ: { id: number; key: 
           </div>
         </div>
       </section>
+
+      <PlaybookSection s={s} champId={champ.id} pb={pb} />
 
       <div className="mh-cols">
         <div>
@@ -150,6 +154,12 @@ export function Mayhem({ s, focus }: { s: StaticData; focus?: { id: number; n: n
   const [buildError, setBuildError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [q, setQ] = useState("");
+  const [pb, setPb] = useState<PlaybookState | null>(null);
+  useEffect(() => {
+    loadPlaybook().then(setPb).catch(() => {});
+    const un = onPlaybookUpdated(setPb);
+    return () => void un.then((f) => f());
+  }, []);
 
   // 每分鐘重算一次「幾小時前更新、幾小時後更新」
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -238,7 +248,7 @@ export function Mayhem({ s, focus }: { s: StaticData; focus?: { id: number; n: n
           <div className="mh-main">
             {buildError && <p className="error">{buildError}</p>}
             {loading && !build && <p className="sub">讀取 {champ ? champName(s, champ.id) : ""} 的出裝中…</p>}
-            {champ && build && <Detail s={s} champ={champ} build={build} />}
+            {champ && build && <Detail s={s} champ={champ} build={build} pb={pb} />}
           </div>
         </div>
       )}
