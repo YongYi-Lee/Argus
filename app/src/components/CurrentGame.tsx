@@ -37,19 +37,14 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
       setGame(null);
       return;
     }
-    // 視窗縮到系統匣時不用一直查，回來時馬上補查一次
+    // 視窗看不到（縮到系統匣、被客戶端蓋住）也照查：只是本機 LCU，而且切回來時資料要已經是新的
     const tick = () =>
-      document.hidden ||
       invoke<Record<string, unknown> | null>("current_game")
         .then((g) => setGame(g ? toCurrentGame(g) : null))
         .catch(() => {});
     tick();
     const id = setInterval(tick, 3000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      clearInterval(id);
-      document.removeEventListener("visibilitychange", tick);
-    };
+    return () => clearInterval(id);
   }, [phase]);
 
   // 大混亂：我的英雄有變才通知一次，之後使用者切去別頁不會一直被拉回來
@@ -181,14 +176,10 @@ function ChampSelectTiers({ s }: { s: StaticData }) {
   const [cs, setCs] = useState<Bench | null>(null);
   useEffect(() => {
     api.mayhemList().then(setList).catch(() => {});
-    const tick = () => document.hidden || invoke<Bench | null>("champ_select").then(setCs).catch(() => {});
+    const tick = () => invoke<Bench | null>("champ_select").then(setCs).catch(() => {});
     tick();
     const id = setInterval(tick, 3000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      clearInterval(id);
-      document.removeEventListener("visibilitychange", tick);
-    };
+    return () => clearInterval(id);
   }, []);
   if (!list || !cs) return null;
   const opts: { id: number; from: keyof typeof SOURCE_LABEL }[] = [];
