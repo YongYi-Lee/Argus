@@ -72,11 +72,27 @@ export function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
 const POLLED = new Set(["status", "current_game", "gameflow_phase", "champ_select"]);
 const SLOW_MS = 200;
 
+/** App 剛啟動時畫面可能比後端快：後端還在開資料庫（setup 還沒 `.manage()`），指令會回「state not managed」。
+ *  這種錯誤等一下再試，最多等 READY_WAIT_MS，不要讓畫面一開就顯示載入失敗。 */
+const READY_WAIT_MS = 15000;
+const READY_STEP_MS = 100;
+async function readyInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
+  const deadline = performance.now() + READY_WAIT_MS;
+  for (;;) {
+    try {
+      return await rawInvoke<T>(cmd, args);
+    } catch (e) {
+      if (!String(e).includes("state not managed") || performance.now() > deadline) throw e;
+      await new Promise((r) => setTimeout(r, READY_STEP_MS));
+    }
+  }
+}
+
 async function timedInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
-  if (SKIP.has(cmd)) return rawInvoke<T>(cmd, args);
+  if (SKIP.has(cmd)) return readyInvoke<T>(cmd, args);
   const start = performance.now();
   try {
-    const r = await rawInvoke<T>(cmd, args);
+    const r = await readyInvoke<T>(cmd, args);
     const n = size(r);
     const ms = performance.now() - start;
     if (POLLED.has(cmd) && ms < SLOW_MS) return r;

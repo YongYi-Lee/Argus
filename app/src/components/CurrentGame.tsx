@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "../lib/perf";
+import { invoke, record } from "../lib/perf";
 import { listen } from "@tauri-apps/api/event";
 import { isMayhem, myChampion, myParty, toCurrentGame, type CurrentGame as Game, type RosterPlayer } from "../lib/premade";
 import { recency, summarize, summaryText, type Encounter } from "../lib/encounters";
@@ -27,7 +27,10 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
 
   useEffect(() => {
     invoke<string>("gameflow_phase").then(setPhase).catch(() => {});
-    const off = listen<{ phase: string }>("gameflow", (e) => setPhase(e.payload.phase));
+    const off = listen<{ phase: string }>("gameflow", (e) => {
+      record("ui_phase", 0, true, { to: e.payload.phase });
+      setPhase(e.payload.phase);
+    });
     return () => void off.then((f) => f());
   }, []);
 
@@ -38,9 +41,18 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
       return;
     }
     // 視窗看不到（縮到系統匣、被客戶端蓋住）也照查：只是本機 LCU，而且切回來時資料要已經是新的
+    let noted = false;
     const tick = () =>
       invoke<Record<string, unknown> | null>("current_game")
-        .then((g) => setGame(g ? toCurrentGame(g) : null))
+        .then((g) => {
+          const cg = g ? toCurrentGame(g) : null;
+          // 診斷：開客戶端後的第一把，選角時 gameflow 曾經沒有名單；每個階段只記一次
+          if (!noted && (!cg || cg.teams.length === 0)) {
+            noted = true;
+            record("roster_empty", 0, true, { phase, got: g ? "session" : "null", queueId: cg?.queueId ?? 0 });
+          }
+          setGame(cg);
+        })
         .catch(() => {});
     tick();
     const id = setInterval(tick, 3000);
@@ -102,8 +114,9 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
       .catch(() => {});
   }, [me, gameId, imported]);
 
-  if (!game || game.teams.length === 0) return null;
-  const pickable = phase === "ChampSelect" && isMayhem(game);
+  // 選角 tier 不靠 gameflow 的名單（開客戶端後第一把選角時那份名單可能是空的），自己判斷是不是大混亂
+  const choosing = phase === "ChampSelect";
+  if (!game || game.teams.length === 0) return choosing ? <ChampSelectTiers s={s} wrap /> : null;
 
   const encounterLine = (p: RosterPlayer) => {
     if (party.includes(p.puuid)) return <div className="met sub">跟你一起排</div>;
@@ -131,7 +144,7 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
         <h3>這場對局</h3>
         <span className="sub">{premades ? `有 ${premades} 組組隊` : "沒有看到組隊"}</span>
       </div>
-      {pickable && <ChampSelectTiers s={s} />}
+      {choosing && <ChampSelectTiers s={s} />}
       <div className="cg-teams">
         {game.teams.map((t) => (
           <div key={t.side} className="cg-team">
@@ -167,11 +180,19 @@ export function CurrentGame({ s, me, onOpen, onMayhemChampion }: {
   );
 }
 
-type Bench = { localCellId: number; bench: number[]; team: { cellId: number; championId: number }[] };
+type Bench = {
+  localCellId: number;
+  bench: number[];
+  team: { cellId: number; championId: number }[];
+  queueId: number;
+  gameMode: string;
+  benchEnabled?: boolean;
+};
 const SOURCE_LABEL = { me: "你的", bench: "板凳", team: "隊友" } as const;
 
-/** 大混亂選角：我能拿到的英雄（自己的、板凳區、隊友的可以交換）和 OP.GG 的 tier，照排名排。 */
-function ChampSelectTiers({ s }: { s: StaticData }) {
+/** 大混亂選角：我能拿到的英雄（自己的、板凳區、隊友的可以交換）和 OP.GG 的 tier，照排名排。
+ *  不是大混亂就不顯示。`wrap`：還沒有名單時自己包一層「這場對局」。 */
+function ChampSelectTiers({ s, wrap }: { s: StaticData; wrap?: boolean }) {
   const [list, setList] = useState<MayhemList | null>(null);
   const [cs, setCs] = useState<Bench | null>(null);
   useEffect(() => {
@@ -182,6 +203,9 @@ function ChampSelectTiers({ s }: { s: StaticData }) {
     return () => clearInterval(id);
   }, []);
   if (!list || !cs) return null;
+  // 佇列查不到時，有板凳區就當大混亂（一般大亂鬥也有板凳，但查不到佇列很少見）
+  const mayhem = isMayhem({ queueId: cs.queueId, gameMode: cs.gameMode ?? "" } as Game) || (cs.queueId <= 0 && !cs.gameMode && !!cs.benchEnabled);
+  if (!mayhem) return null;
   const opts: { id: number; from: keyof typeof SOURCE_LABEL }[] = [];
   for (const p of cs.team) if (p.championId) opts.push({ id: p.championId, from: p.cellId === cs.localCellId ? "me" : "team" });
   for (const id of cs.bench) if (id) opts.push({ id, from: "bench" });
@@ -190,7 +214,7 @@ function ChampSelectTiers({ s }: { s: StaticData }) {
     .map((o) => ({ ...o, c: info.get(o.id) }))
     .sort((a, b) => (a.c?.rank ?? 9999) - (b.c?.rank ?? 9999));
   if (!rows.length) return null;
-  return (
+  const body = (
     <div className="cs-tiers">
       {rows.map((r) => (
         <div key={r.id} className={r.from === "me" ? "cs-opt me" : "cs-opt"} title={r.c ? `OP.GG 排名 ${r.c.rank}` : "OP.GG 沒有資料"}>
@@ -207,5 +231,13 @@ function ChampSelectTiers({ s }: { s: StaticData }) {
         </div>
       ))}
     </div>
+  );
+  return wrap ? (
+    <section className="current-game">
+      <h3>這場對局</h3>
+      {body}
+    </section>
+  ) : (
+    body
   );
 }

@@ -9,15 +9,17 @@ import { Updater } from "./components/Updater";
 import { CurrentGame } from "./components/CurrentGame";
 import { People, usePeople } from "./components/People";
 import { Mayhem } from "./components/Mayhem";
+import { Tft } from "./components/Tft";
 import "./App.css";
 
-type Page = "matches" | "champions" | "duo" | "met" | "mayhem";
+type Page = "matches" | "champions" | "duo" | "met" | "mayhem" | "tft";
 const PAGES: { key: Page; label: string }[] = [
   { key: "matches", label: "戰績" },
   { key: "champions", label: "英雄統計" },
   { key: "duo", label: "雙排" },
   { key: "met", label: "最近遇過" },
   { key: "mayhem", label: "大混亂出裝" },
+  { key: "tft", label: "戰棋裝備" },
 ];
 
 export default function App() {
@@ -196,6 +198,12 @@ export default function App() {
       {s && visited.has("mayhem") && (
         <div hidden={page !== "mayhem"}>
           <Mayhem s={s} focus={mayhemFocus} />
+        </div>
+      )}
+
+      {visited.has("tft") && (
+        <div hidden={page !== "tft"}>
+          <Tft />
         </div>
       )}
     </main>

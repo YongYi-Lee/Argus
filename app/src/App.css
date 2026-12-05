@@ -1361,3 +1361,400 @@ button.danger {
   margin: 0 0 4px 72px;
   font-size: 12px;
 }
+
+/* 戰棋 */
+.tft-row {
+  grid-template-columns: 22px 28px 1fr auto;
+}
+.tft-row .mh-rank {
+  line-height: 1.2;
+}
+.tft-legend {
+  margin: 6px 4px 0;
+  font-size: 12px;
+}
+.tft-icon {
+  vertical-align: middle;
+  flex-shrink: 0;
+  object-fit: cover;
+}
+.tft-icon.text {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  background: #ffffff14;
+}
+/* 英雄框依費用上色 */
+.tft-icon.cost1 { box-shadow: 0 0 0 2px #9ca3af; }
+.tft-icon.cost2 { box-shadow: 0 0 0 2px #22c55e; }
+.tft-icon.cost3 { box-shadow: 0 0 0 2px #3b82f6; }
+.tft-icon.cost4 { box-shadow: 0 0 0 2px #a855f7; }
+.tft-icon.cost5 { box-shadow: 0 0 0 2px #eab308; }
+.tft-icon.added { box-shadow: 0 0 0 2px #fbbf24; }
+.tft-icon.removed { opacity: 0.45; filter: grayscale(1); }
+.good { color: var(--good); }
+.bad { color: var(--loss); }
+.accent { color: #a78bfa; }
+.tft-chip {
+  padding: 1px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: #ffffff12;
+  color: var(--text);
+}
+.tft-chip.warn {
+  background: #ca8a0433;
+  color: #fbbf24;
+}
+.tft-head-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.tft-tier-big {
+  font-size: 20px;
+  min-width: 34px;
+  line-height: 34px;
+}
+.tft-head-name {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+.tft-head-name h2 {
+  margin: 0;
+}
+.tft-stats {
+  display: flex;
+  gap: 18px;
+  text-align: center;
+}
+.tft-stats div {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+}
+.tft-stats b {
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.tft-traits {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+.tft-trait {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: #ffffff10;
+}
+.tft-trait.st2 { background: #a1622b55; }
+.tft-trait.st3 { background: #94a3b855; }
+.tft-trait.st4 { background: #a855f755; }
+.tft-trait.st5 { background: #ca8a0466; }
+.tft-units {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tft-unit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 54px;
+  font-size: 12px;
+}
+.tft-stars {
+  height: 14px;
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: -1px;
+  color: #cbd5e1;
+}
+.tft-stars.s3 {
+  color: #fbbf24;
+}
+.tft-unit-items {
+  display: flex;
+  gap: 1px;
+  height: 17px;
+  margin-top: 3px;
+}
+.tft-unit-name {
+  max-width: 54px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tft-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.tft-variant {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.tft-variant-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.tft-variant-units,
+.tft-situational,
+.tft-step-units,
+.tft-core {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tft-sub-h {
+  margin: 12px 0 6px;
+}
+.tft-sit {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+}
+.tft-board {
+  padding: 4px 0;
+}
+.tft-hex-row {
+  display: flex;
+  gap: 4px;
+  margin-bottom: -6px;
+}
+.tft-hex-row.odd {
+  margin-left: 27px;
+}
+.tft-hex {
+  position: relative;
+  width: 50px;
+  height: 56px;
+  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+  background: #ffffff0d;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tft-hex .tft-icon.hex {
+  width: 50px !important;
+  height: 56px !important;
+  border-radius: 0 !important;
+  box-shadow: none;
+}
+.tft-hex-name {
+  position: absolute;
+  bottom: 12px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 10px;
+  text-shadow: 0 0 3px #000, 0 0 3px #000;
+}
+.tft-prio {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.tft-prio-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tft-prio-label {
+  font-size: 11px;
+  color: var(--sub);
+  writing-mode: vertical-rl;
+}
+.tft-prio-group.core .tft-prio-label {
+  color: #fbbf24;
+}
+.tft-prio-item {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 11px;
+  line-height: 1.2;
+}
+.tft-core-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 13px;
+}
+.tft-step-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+.tft-level {
+  display: flex;
+  flex-direction: column;
+  min-width: 40px;
+  font-size: 12px;
+}
+.tft-bag {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 8px;
+}
+.tft-comp {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+}
+.tft-comp-add {
+  position: relative;
+  padding: 4px;
+  border: 2px solid transparent;
+  background: #ffffff08;
+}
+.tft-comp.on .tft-comp-add {
+  border-color: var(--accent);
+}
+.tft-count {
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+}
+.tft-comp-name {
+  color: var(--sub);
+}
+.tft-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tft-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tft-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+}
+.tft-badge.now {
+  background: #16a34a;
+}
+.tft-badge.hold {
+  background: #ca8a04;
+}
+.tft-alt {
+  margin-top: 8px;
+}
+.tft-alt-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.tft-carry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  flex-wrap: wrap;
+}
+.tft-carry-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 70px;
+  font-size: 13px;
+}
+.tft-need {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.tft-parts {
+  display: inline-flex;
+  gap: 3px;
+  font-size: 11px;
+}
+.tft-parts .have .tft-icon {
+  outline: 2px solid #22c55e;
+}
+.tft-parts .miss .tft-icon {
+  outline: 2px solid #ef4444;
+  opacity: 0.6;
+}
+
+.mh-tier.t5 { background: #57534e; }
+.tft-aug-filter {
+  gap: 10px;
+  align-items: center;
+  margin: 8px 0 4px;
+}
+.tft-aug-filter .seg {
+  margin-top: 0;
+}
+.tft-aug-tier h4 {
+  margin: 12px 0 6px;
+}
+.tft-aug-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 6px;
+}
+.tft-aug {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--panel-2);
+  border-radius: 6px;
+  border-left: 3px solid var(--line);
+}
+.tft-aug.silver { border-left-color: #94a3b8; }
+.tft-aug.gold { border-left-color: #eab308; }
+.tft-aug.prismatic { border-left-color: #c084fc; }
+.tft-aug .mh-tier {
+  flex: none;
+}
+.tft-aug-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tft-aug-text .sub {
+  font-size: 12px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-line;
+}

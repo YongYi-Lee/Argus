@@ -29,7 +29,7 @@ re!(SKILL, r"<strong[^>]*>([QWER])</strong>");
 re!(BLOCK, r#"\["\$","\$L[0-9a-f]+",null,\{"data""#);
 
 /// Next.js 把頁面資料（RSC payload）切成很多段塞在 <script> 裡，接回一整串。
-fn rsc(page: &str) -> String {
+pub(crate) fn rsc(page: &str) -> String {
     RSC_PUSH
         .captures_iter(page)
         .filter_map(|c| serde_json::from_str::<String>(&format!("\"{}\"", &c[1])).ok())
@@ -147,12 +147,12 @@ fn age(path: &Path) -> Option<Duration> {
     SystemTime::now().duration_since(t).ok()
 }
 
-async fn page(http: &reqwest::Client, url: &str) -> Result<String> {
+pub(crate) async fn page(http: &reqwest::Client, url: &str) -> Result<String> {
     let r = http.get(url).header("Accept-Language", "zh-TW").send().await?.error_for_status()?;
     r.text().await.with_context(|| format!("讀取 OP.GG 失敗：{url}"))
 }
 
-fn client() -> Result<reqwest::Client> {
+pub(crate) fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder().timeout(Duration::from_secs(30)).user_agent(UA).build()?)
 }
 

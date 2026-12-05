@@ -11,6 +11,7 @@ pub mod playbook;
 pub mod perf;
 pub mod sgp;
 pub mod static_data;
+pub mod tft;
 
 use db::{Coverage, Db, Readers};
 use lcu::Lcu;
@@ -190,7 +191,8 @@ async fn current_game(state: State<'_, AppState>) -> CmdResult<Option<Value>> {
     })))
 }
 
-/// 選角畫面：板凳區的英雄、我隊每個人目前的英雄（可以交換）、我的 cellId。不在選角回傳 null。
+/// 選角畫面：板凳區的英雄、我隊每個人目前的英雄（可以交換）、我的 cellId、這場的佇列。不在選角回傳 null。
+/// 佇列先看 gameflow 的 gameData，沒有再看 lobby：開客戶端後的第一把，選角時 gameflow 的 gameData 曾經是空的。
 #[tauri::command]
 async fn champ_select(state: State<'_, AppState>) -> CmdResult<Option<Value>> {
     let lcu = Lcu::connect(&state.lol_dir).map_err(err)?;
@@ -198,6 +200,16 @@ async fn champ_select(state: State<'_, AppState>) -> CmdResult<Option<Value>> {
         Ok(s) => s,
         Err(_) => return Ok(None),
     };
+    let flow: Value = lcu.get("/lol-gameflow/v1/session").await.unwrap_or(Value::Null);
+    let mut queue_id = flow["gameData"]["queue"]["id"].as_i64().unwrap_or(0);
+    let mut game_mode = flow["gameData"]["queue"]["gameMode"].as_str().unwrap_or("").to_string();
+    if queue_id <= 0 {
+        let lobby: Value = lcu.get("/lol-lobby/v2/lobby").await.unwrap_or(Value::Null);
+        queue_id = lobby["gameConfig"]["queueId"].as_i64().unwrap_or(0);
+        if game_mode.is_empty() {
+            game_mode = lobby["gameConfig"]["gameMode"].as_str().unwrap_or("").to_string();
+        }
+    }
     let bench: Vec<&Value> = s["benchChampions"].as_array().map(|a| a.iter().map(|b| &b["championId"]).collect()).unwrap_or_default();
     let team: Vec<Value> = s["myTeam"]
         .as_array()
@@ -207,6 +219,9 @@ async fn champ_select(state: State<'_, AppState>) -> CmdResult<Option<Value>> {
         "localCellId": s["localPlayerCellId"],
         "bench": bench,
         "team": team,
+        "queueId": queue_id,
+        "gameMode": game_mode,
+        "benchEnabled": s["benchEnabled"],
     })))
 }
 
@@ -332,6 +347,24 @@ async fn queue_counts(app: AppHandle, puuid: String) -> CmdResult<Vec<QueueCount
 async fn static_data(state: State<'_, AppState>) -> CmdResult<Value> {
     let dir = state.data_dir.join("static");
     state.static_data.get_or_try_init(|| static_data::load(&dir)).await.cloned().map_err(err)
+}
+
+/// 聯盟戰棋的套路清單和合成公式（OP.GG + MetaTFT）。12 小時內用存檔；`force` 重抓。
+#[tauri::command]
+async fn tft_data(state: State<'_, AppState>, force: Option<bool>) -> CmdResult<Value> {
+    tft::load(&state.data_dir.join("tft"), force.unwrap_or(false)).await.map_err(err)
+}
+
+/// 聯盟戰棋某一套的詳細（OP.GG）：站位、變化、裝備優先度、營運。
+#[tauri::command]
+async fn tft_detail(state: State<'_, AppState>, id: String, force: Option<bool>) -> CmdResult<Value> {
+    tft::detail(&state.data_dir.join("tft"), &id, force.unwrap_or(false)).await.map_err(err)
+}
+
+/// 聯盟戰棋海克斯分級、各套路推薦海克斯（MetaTFT）。
+#[tauri::command]
+async fn tft_augments(state: State<'_, AppState>, force: Option<bool>) -> CmdResult<Value> {
+    tft::augments(&state.data_dir.join("tft"), force.unwrap_or(false)).await.map_err(err)
 }
 
 /// 大亂鬥大混亂的英雄評級（OP.GG）。有存檔就用存檔，更新交給背景的 `opgg::refresh_loop`。
@@ -555,6 +588,9 @@ pub fn run() {
             record,
             people,
             static_data,
+            tft_data,
+            tft_detail,
+            tft_augments,
             mayhem_list,
             mayhem_build,
             playbook,
