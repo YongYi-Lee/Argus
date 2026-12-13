@@ -76,42 +76,6 @@ function PbTag({ pc, id }: { pc?: PbChamp; id: number }) {
   return <u className={`ov-pb ${t.kind}`}>{text}</u>;
 }
 
-const PB_OPEN_KEY = "overlay-playbook-open";
-
-/** 這隻英雄的套路：開局卡、核心卡、出裝。正在選的卡屬於哪一套，那套就亮起來。 */
-function PlaybookPanel({ s, pc, offered }: { s: StaticData; pc: PbChamp; offered: number[] }) {
-  const [open, setOpen] = useState(() => localStorage.getItem(PB_OPEN_KEY) !== "0");
-  const toggle = () =>
-    setOpen((o) => {
-      localStorage.setItem(PB_OPEN_KEY, o ? "0" : "1");
-      return !o;
-    });
-  const hot = new Set(offered.map((id) => cardTag(pc, id)).filter((t) => t.kind === "core" || t.kind === "follow").map((t) => t.theme));
-  return (
-    <>
-      <button className="ov-pb-title" onClick={toggle} title={open ? "收合" : "展開"}>
-        {open ? "▾" : "▸"} 套路
-      </button>
-      {open && pc.themes.map((t, i) => (
-        <div key={i} className={hot.has(i) ? "ov-pb-theme now" : "ov-pb-theme"}>
-          <b>{t.name}</b>
-          <div className="ov-pb-augs">
-            {[t.opener, ...t.core.filter((id) => id !== t.opener)].map((id) => (
-              <Img key={id} src={augmentIcon(s, Number(id))} size={20} />
-            ))}
-          </div>
-          {t.build && (
-            <div className="ov-pb-items">
-              {t.build.order.map((id) => <Item key={id} s={s} id={id} size={22} />)}
-            </div>
-          )}
-        </div>
-      ))}
-      {open && !pc.themes.length && <p className="ov-pb-none">沒有明顯的套路，拿萬用好卡</p>}
-    </>
-  );
-}
-
 function TipRow({ s, tip, big }: { s: StaticData; tip: Tip; big?: boolean }) {
   return (
     <div className={big ? "ov-tip big" : "ov-tip"}>
@@ -293,8 +257,7 @@ export function Overlay() {
     const offs = [
       onPlaybookUpdated(setPb),
       listen<OverlaySettings>("overlay-settings", (e) => setShow(e.payload)),
-      listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),
-      // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
+      listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),      // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
       listen<{ at: number; cards: ReadCard[] }>("augment-cards", (e) => {
         if (e.payload.at < clickedAt.current) return;
         setRead(e.payload.cards);
@@ -429,11 +392,6 @@ export function Overlay() {
       {show.overlayRank && b && b.augments.length > 0 && (
         <Panel id="rank" pos={pos.rank} onMove={move} className="ov-rank">
           <RankList s={s} build={b} offered={new Set(offered)} />
-        </Panel>
-      )}
-      {show.overlayRank && pc && (
-        <Panel id="playbook" pos={pos.playbook} onMove={move} className="ov-playbook">
-          <PlaybookPanel s={s} pc={pc} offered={offered} />
         </Panel>
       )}
     </>
