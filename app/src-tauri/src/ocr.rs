@@ -208,6 +208,9 @@ fn save_miss(label: &str, px: &[u8], w: u32, h: u32) {
 /// 跟海克斯辨識有關的紀錄（perf.log 的 op），匯出時只挑這些。
 const OCR_OPS: [&str; 4] = ["augment_", "ocr_", "phase", "app_start"];
 
+/// 匯出檔名開頭（後面接時間）。
+const EXPORT_PREFIX: &str = "Argus-辨識紀錄-";
+
 /// 匯出辨識紀錄：perf.log 裡辨識相關的行、ocr_miss 截圖、版本和系統，打包成下載資料夾裡的 zip，
 /// 讓使用者傳回來查辨識問題。回傳 zip 路徑。
 #[tauri::command]
@@ -217,7 +220,16 @@ pub fn export_ocr_log(app: AppHandle) -> Result<String, String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
     let data = MISS_DIR.get().and_then(|d| d.parent()).ok_or("還沒初始化")?.to_path_buf();
     let out_dir = app.path().download_dir().map_err(|x| e(&x))?;
-    let path = out_dir.join(format!("Argus-辨識紀錄-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    // 每次匯出都包含最近全部的紀錄，舊的 zip 內容重複：先刪掉，下載資料夾只留最新一份
+    if let Ok(rd) = std::fs::read_dir(&out_dir) {
+        for f in rd.flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name.starts_with(EXPORT_PREFIX) && name.ends_with(".zip") {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
+    let path = out_dir.join(format!("{EXPORT_PREFIX}{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S")));
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).map_err(|x| e(&x))?);
     let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     // 舊的（perf.log.1）在前，時間才連續
