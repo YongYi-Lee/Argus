@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { carriers, generality, needs, plans, recipes, targets, type TftComp, type TftData, type TftUnit } from "./tftItems";
+import { carriers, generality, needs, plans, recipes, slotKey, targets, type TftComp, type TftData, type TftUnit } from "./tftItems";
 
 const unit = (u: string, items: string[], priority: number | null, role: string | null): TftUnit => ({
   unit: u, star: 2, items, core: true, priority, role,
@@ -116,5 +116,13 @@ describe("還差什麼", () => {
     const n = needs(d, { S: 1 }, main);
     expect(n[0].parts).toEqual([{ id: "S", have: true }, { id: "G", have: false }]);
     expect(n[2].parts).toEqual([{ id: "S", have: false }, { id: "S", have: false }]);
+  });
+  it("已經做好的成裝不再分散件，也不再推薦合", () => {
+    const done = new Set([slotKey("Jhin", 0)]);
+    const n = needs(d, { S: 1 }, main, done);
+    expect(n.map((x) => x.target.item)).toEqual(["BG", "SS"]);
+    expect(n[1].parts[0].have).toBe(true);
+    const [best] = plans(d, { S: 1, G: 1 }, main, false, 3, done);
+    expect(best.crafted.every((c) => c.target === null)).toBe(true);
   });
 });

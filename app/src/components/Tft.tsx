@@ -9,6 +9,7 @@ import {
   needs,
   plans,
   roleLabel,
+  slotKey,
   traitIcon,
   traitName,
   unitIcon,
@@ -372,8 +373,16 @@ function PlanView({ d, plan, comp }: { d: TftData; plan: Plan; comp: TftComp | n
 function ItemHelper({ d, comp }: { d: TftData; comp: TftComp | null }) {
   const [bag, setBag] = useState<Bag>({});
   const [early, setEarly] = useState(false);
-  const result = useMemo(() => plans(d, bag, comp, early), [d, bag, comp, early]);
-  const need = useMemo(() => needs(d, bag, comp), [d, bag, comp]);
+  // 已經做好的成裝（點套路裡的成裝切換），換套路就重來
+  const [owned, setOwned] = useState<{ comp: string | null; keys: string[] }>({ comp: null, keys: [] });
+  const done = useMemo(() => new Set(owned.comp === (comp?.id ?? null) ? owned.keys : []), [owned, comp]);
+  const toggle = (unit: string, k: number) => {
+    const key = slotKey(unit, k);
+    action("tft_owned", { key, on: !done.has(key) });
+    setOwned({ comp: comp?.id ?? null, keys: done.has(key) ? [...done].filter((x) => x !== key) : [...done, key] });
+  };
+  const result = useMemo(() => plans(d, bag, comp, early, 3, done), [d, bag, comp, early, done]);
+  const need = useMemo(() => needs(d, bag, comp, done), [d, bag, comp, done]);
   const add = (id: string, n: number) => {
     action("tft_bag", { id, n });
     setBag((b) => ({ ...b, [id]: Math.max(0, (b[id] ?? 0) + n) }));
@@ -391,7 +400,7 @@ function ItemHelper({ d, comp }: { d: TftData; comp: TftComp | null }) {
             <input type="checkbox" checked={early} onChange={(e) => setEarly(e.target.checked)} />
             第 1、2 階段（先合裝省血）
           </label>
-          <button disabled={!count} onClick={() => setBag({})}>
+          <button disabled={!count && !done.size} onClick={() => (setBag({}), setOwned({ comp: null, keys: [] }))}>
             清空
           </button>
         </span>
@@ -436,7 +445,7 @@ function ItemHelper({ d, comp }: { d: TftData; comp: TftComp | null }) {
 
       {comp && list.length > 0 && (
         <>
-          <h4 className="tft-sub-h">這套要的裝備：綠框是手上有的散件，紅框是還缺的（散件先分給順位前面的）</h4>
+          <h4 className="tft-sub-h">這套要的裝備：綠框是手上有的散件，紅框是還缺的（散件先分給順位前面的）；已經做好的成裝點一下標成「已有」，再點一下取消</h4>
           {list.map((u, r) => (
             <div key={u.unit} className="tft-carry">
               <UnitIcon d={d} id={u.unit} size={32} />
@@ -445,11 +454,19 @@ function ItemHelper({ d, comp }: { d: TftData; comp: TftComp | null }) {
                 <span className="sub">{roleLabel(u.role, r)}</span>
               </span>
               {u.items.map((it, k) => {
-                const n = need.find((x) => x.target.unit === u.unit && x.target.item === it);
+                const n = need.find((x) => x.target.unit === u.unit && x.target.slot === k);
+                const has = done.has(slotKey(u.unit, k));
                 return (
-                  <span key={k} className="tft-need" title={itemName(d, it)}>
+                  <button
+                    key={k}
+                    className={has ? "tft-need owned" : "tft-need"}
+                    title={`${itemName(d, it)}：${has ? "已經有了，點一下取消" : "已經做好了就點一下"}`}
+                    onClick={() => toggle(u.unit, k)}
+                  >
                     <ItemIcon d={d} id={it} size={30} />
-                    {n ? (
+                    {has ? (
+                      <span className="tft-parts tft-owned">已有</span>
+                    ) : n ? (
                       <span className="tft-parts">
                         {n.parts.map((p, j) => (
                           <span key={j} className={p.have ? "have" : "miss"}>
@@ -460,7 +477,7 @@ function ItemHelper({ d, comp }: { d: TftData; comp: TftComp | null }) {
                     ) : (
                       <span className="sub tft-parts">不能合</span>
                     )}
-                  </span>
+                  </button>
                 );
               })}
             </div>

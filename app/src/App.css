@@ -1698,6 +1698,24 @@ button.danger {
   flex-direction: column;
   align-items: center;
   gap: 2px;
+  padding: 2px;
+  background: none;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tft-need:hover {
+  border-color: #475569;
+}
+.tft-need.owned {
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.12);
+}
+.tft-owned {
+  color: #22c55e;
+  font-weight: 600;
+  height: 20px;
+  align-items: center;
 }
 .tft-parts {
   display: inline-flex;

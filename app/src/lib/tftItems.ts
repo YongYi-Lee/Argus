@@ -119,16 +119,21 @@ export interface Target {
   rank: number;
   role: string | null;
   weight: number;
+  /** 這隻英雄的第幾件裝備（從 0 開始） */
+  slot: number;
 }
 
-/** 套路裡每隻英雄要的、能合成的裝備，分數高的在前。 */
-export function targets(d: TftData, comp: TftComp | null): Target[] {
+/** 已經做好的成裝用「英雄|第幾件」標記（同一隻英雄可能要兩件一樣的）。 */
+export const slotKey = (unit: string, k: number) => `${unit}|${k}`;
+
+/** 套路裡每隻英雄要的、能合成的裝備，分數高的在前。done 裡的（已經有了）不算。 */
+export function targets(d: TftData, comp: TftComp | null, done: Set<string> = new Set()): Target[] {
   if (!comp) return [];
   const out: Target[] = [];
   carriers(comp).forEach((u, rank) => {
     const base = RULES.roleWeight[rank] ?? RULES.roleWeight[RULES.roleWeight.length - 1];
     u.items.forEach((item, k) => {
-      if (d.items[item]?.from.length === 2) out.push({ unit: u.unit, item, rank, role: u.role, weight: base * RULES.itemDecay ** k });
+      if (d.items[item]?.from.length === 2 && !done.has(slotKey(u.unit, k))) out.push({ unit: u.unit, item, rank, role: u.role, weight: base * RULES.itemDecay ** k, slot: k });
     });
   });
   return out.sort((a, b) => b.weight - a.weight);
@@ -199,9 +204,9 @@ function evaluate(d: TftData, pairs: [string, string][], held: string[], ts: Tar
 export let lastLeaves = 0;
 
 /** 窮舉手上散件所有的合法（不重複），回傳分數最高的幾種。 */
-export function plans(d: TftData, bag: Bag, comp: TftComp | null, early: boolean, limit = 3): Plan[] {
+export function plans(d: TftData, bag: Bag, comp: TftComp | null, early: boolean, limit = 3, done: Set<string> = new Set()): Plan[] {
   const rec = recipes(d);
-  const ts = targets(d, comp);
+  const ts = targets(d, comp, done);
   const gen = generality(d);
   const left: Bag = { ...bag };
   const pairs: [string, string][] = [];
@@ -281,9 +286,9 @@ export interface Need {
 }
 
 /** 套路要的每件裝備還差哪些散件。手上的散件先分給分數高的。 */
-export function needs(d: TftData, bag: Bag, comp: TftComp | null): Need[] {
+export function needs(d: TftData, bag: Bag, comp: TftComp | null, done: Set<string> = new Set()): Need[] {
   const left = { ...bag };
-  return targets(d, comp).map((t) => ({
+  return targets(d, comp, done).map((t) => ({
     target: t,
     parts: d.items[t.item].from.map((id) => {
       const have = (left[id] ?? 0) > 0;
