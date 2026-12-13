@@ -4,7 +4,7 @@
 //! 遊戲要開「無邊框」或「視窗」模式，獨佔全螢幕時覆蓋層會被蓋掉。
 
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -131,6 +131,21 @@ pub fn spawn_hover(app: AppHandle) {
             }
         }
     });
+}
+
+/// 覆蓋層最後一次回應 overlay-ping 的時間（now_ms）。
+/// 曾經發生過：Argus 開了 7 天，覆蓋層的網頁整個停掉（後端照常讀到卡，畫面什麼都沒有，切開關也沒用），
+/// 重開 Argus 才好。所以顯示中每 PING_EVERY_MS 問一次，超過 DEAD_AFTER_MS 沒回就把視窗砍掉重建。
+static PONG: AtomicU64 = AtomicU64::new(0);
+const PING_EVERY_MS: f64 = 5_000.0;
+const DEAD_AFTER_MS: f64 = 20_000.0;
+/// 主迴圈兩圈之間隔超過這麼久 = 電腦睡眠過（記一筆，查覆蓋層壞掉是不是睡眠喚醒造成的）。
+const WAKE_GAP: Duration = Duration::from_secs(30);
+
+/// 覆蓋層回應 overlay-ping。
+#[tauri::command]
+pub fn overlay_pong() {
+    PONG.store(crate::ocr::now_ms() as u64, Ordering::Relaxed);
 }
 
 pub fn create_window(app: &AppHandle) -> tauri::Result<()> {
@@ -295,9 +310,28 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<Flags>, dat
         let mut shown = false;
         let mut rec = Recorder { root: data_dir.join("live"), ..Default::default() };
         let mut stats = PollStats::new();
+        let mut last_ping = 0.0;
+        let mut recreating = false;
+        let mut last_tick = std::time::SystemTime::now();
         loop {
             tokio::time::sleep(TICK).await;
-            let Some(win) = app.get_webview_window(LABEL) else { continue };
+            // 牆上時間：睡眠時 tokio 的計時會停，牆上時間不會
+            let tick = std::time::SystemTime::now();
+            if let Ok(gap) = tick.duration_since(last_tick) {
+                if gap > WAKE_GAP {
+                    crate::perf::record("wake", 0.0, true, serde_json::json!({ "gap_s": gap.as_secs() }));
+                }
+            }
+            last_tick = tick;
+            let Some(win) = app.get_webview_window(LABEL) else {
+                // 上一圈砍掉了沒反應的覆蓋層，等它真的關掉（同名視窗才建得起來）再重建
+                if recreating {
+                    recreating = false;
+                    let r = create_window(&app);
+                    crate::perf::record("overlay_recreate", 0.0, r.is_ok(), serde_json::json!({ "error": r.err().map(|e| e.to_string()) }));
+                }
+                continue;
+            };
             let in_game = matches!(phase.lock().unwrap().as_str(), "InProgress" | "Reconnect");
             let data = if in_game && enabled.any() {
                 let start = Instant::now();
@@ -328,9 +362,23 @@ pub fn spawn(app: AppHandle, phase: Arc<Mutex<String>>, enabled: Arc<Flags>, dat
                     crate::ocr::ACTIVE.store(kiwi && enabled.augment.load(Ordering::Relaxed), Ordering::Relaxed);
                     crate::ocr::on_level(d["activePlayer"]["level"].as_u64().unwrap_or(0), is_dead(d));
                     let _ = app.emit_to(LABEL, "live-game", d);
+                    let now = crate::ocr::now_ms();
                     if !shown {
                         let _ = win.show(); // 穿透與否交給 spawn_hover
                         shown = true;
+                        PONG.store(now as u64, Ordering::Relaxed); // 剛顯示：從現在開始算
+                    }
+                    if now - last_ping >= PING_EVERY_MS {
+                        last_ping = now;
+                        let _ = app.emit_to(LABEL, "overlay-ping", ());
+                    }
+                    let silent = now - PONG.load(Ordering::Relaxed) as f64;
+                    if silent > DEAD_AFTER_MS {
+                        crate::perf::record("overlay_dead", 0.0, false, serde_json::json!({ "silent_ms": silent.round() }));
+                        let _ = win.destroy();
+                        *GEOM.lock().unwrap() = None;
+                        recreating = true;
+                        shown = false;
                     }
                 }
                 _ => {

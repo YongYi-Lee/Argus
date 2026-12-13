@@ -14,7 +14,7 @@ interface Entry {
 
 const SRC = typeof location !== "undefined" && location.pathname.includes("overlay") ? "overlay" : "ui";
 /** 呼叫太頻繁、本身沒什麼好量的。 */
-const SKIP = new Set(["perf_log", "overlay_regions"]);
+const SKIP = new Set(["perf_log", "overlay_regions", "overlay_pong"]);
 const FLUSH_MS = 3000;
 const MAX_QUEUE = 2000;
 

@@ -257,7 +257,10 @@ export function Overlay() {
     const offs = [
       onPlaybookUpdated(setPb),
       listen<OverlaySettings>("overlay-settings", (e) => setShow(e.payload)),
-      listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),      // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
+      listen<RawLive | null>("live-game", (e) => setRaw(e.payload)),
+      // 後端確認覆蓋層還活著：太久沒回應會把視窗重建（見 live.rs 的 PONG）
+      listen("overlay-ping", () => void invoke("overlay_pong").catch(() => {})),
+      // 點卡之前截的圖（點的當下還在辨識中、晚一點才送到）不用，不然收掉的資訊列會被叫回來
       listen<{ at: number; cards: ReadCard[] }>("augment-cards", (e) => {
         if (e.payload.at < clickedAt.current) return;
         setRead(e.payload.cards);

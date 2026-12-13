@@ -603,6 +603,7 @@ pub fn run() {
             set_auto_accept,
             set_overlay,
             live::overlay_regions,
+            live::overlay_pong,
             ocr::ocr_burst,
             ocr::ocr_picked,
             ocr::export_ocr_log,
