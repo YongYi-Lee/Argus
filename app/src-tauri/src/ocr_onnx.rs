@@ -29,6 +29,10 @@ pub const NAME_H: f64 = 0.019;
 const MIN_PER_CHAR: f32 = -4.0;
 /// 或是比第二像的卡名高這麼多。平常畫面的玩家名稱偶爾單格超過 10，但整排都過才算，所以不會誤判。
 const MIN_MARGIN: f32 = 10.0;
+/// 靠 MIN_MARGIN 過關時，每個字至少還要這麼高。字很糊時所有名字都不像，第一名照樣能領先 10 以上：
+/// 4 張卡的畫面用 3 張排法切（每塊跨兩張卡）、翻牌動畫中，實際出現過 -8 ~ -18 卻被當成讀到，
+/// 資訊列擺錯位置、名字也錯。真的卡名靠 margin 過關的最低約 -6.3（「法術逬裂」）。
+const MIN_PER_CHAR_BY_MARGIN: f32 = -7.0;
 /// 模型輸入高度。
 const REC_H: usize = 48;
 /// 模型檔名（放在 resources/ocr）。
@@ -56,8 +60,42 @@ pub struct Slot {
 
 impl Slot {
     pub fn ok(&self) -> bool {
-        self.per_char >= MIN_PER_CHAR || self.margin >= MIN_MARGIN
+        self.per_char >= MIN_PER_CHAR || (self.margin >= MIN_MARGIN && self.per_char >= MIN_PER_CHAR_BY_MARGIN)
     }
+
+    /// 字讀得清楚（不用靠 margin）。
+    fn clean(&self) -> bool {
+        self.per_char >= MIN_PER_CHAR
+    }
+}
+
+/// 一種排法讀到的卡：卡名不重複、每格都過才算數，回傳平均每字分數（越高越可信）。
+fn layout_score(slots: &[Slot]) -> Option<f32> {
+    let distinct = slots.iter().enumerate().all(|(i, a)| slots[..i].iter().all(|b| b.name != a.name));
+    (distinct && slots.iter().all(Slot::ok)).then(|| slots.iter().map(|s| s.per_char).sum::<f32>() / slots.len() as f32)
+}
+
+/// 依序試每種排法（3 張、4 張）。第一種每格都讀得清楚就直接用（大多數情況，只跑一次模型）；
+/// 不然每種都試，挑平均分數高的。用錯排法時每格分數會掉到 -8 以下，切對的接近 0，一比就知道是幾張。
+fn pick_layout(mut layouts: impl Iterator<Item = anyhow::Result<Vec<Slot>>>, tried: &mut Vec<Slot>) -> anyhow::Result<Option<Vec<Slot>>> {
+    let mut best: Option<(f32, Vec<Slot>)> = None;
+    let mut first = true;
+    while let Some(slots) = layouts.next() {
+        let slots = slots?;
+        if tried.is_empty() {
+            *tried = slots.clone();
+        }
+        if let Some(score) = layout_score(&slots) {
+            if first && slots.iter().all(Slot::clean) {
+                return Ok(Some(slots));
+            }
+            if best.as_ref().is_none_or(|b| score > b.0) {
+                best = Some((score, slots));
+            }
+        }
+        first = false;
+    }
+    Ok(best.map(|b| b.1))
 }
 
 /// 一張截圖的結果：排法通過時是讀到的卡（由左到右），沒通過時是 None。
@@ -132,7 +170,7 @@ impl Model {
     pub fn read(&mut self, px: &[u8], pw: u32, ph: u32, bx: f64, by: f64, gw: f64, gh: f64) -> anyhow::Result<Read> {
         let start = Instant::now();
         let mut tried = Vec::new();
-        for layout in [&[-1.0, 0.0, 1.0][..], &[-1.5, -0.5, 0.5, 1.5][..]] {
+        let layouts = [&[-1.0, 0.0, 1.0][..], &[-1.5, -0.5, 0.5, 1.5][..]].into_iter().map(|layout| {
             // 同一種排法每塊一樣大，一起丟給模型
             let mut batch = Vec::new();
             let mut w = 0;
@@ -149,16 +187,10 @@ impl Model {
             }
             let (t, lp) = self.logp(batch, layout.len(), w)?;
             let per = lp.len() / layout.len();
-            let slots: Vec<Slot> = (0..layout.len()).map(|i| self.slot(&lp[i * per..(i + 1) * per], t, centers[i])).collect();
-            if tried.is_empty() {
-                tried = slots.clone();
-            }
-            let distinct = slots.iter().enumerate().all(|(i, a)| slots[..i].iter().all(|b| b.name != a.name));
-            if distinct && slots.iter().all(Slot::ok) {
-                return Ok(Read { cards: Some(slots), tried, ms: crate::perf::ms_since(start) });
-            }
-        }
-        Ok(Read { cards: None, tried, ms: crate::perf::ms_since(start) })
+            Ok((0..layout.len()).map(|i| self.slot(&lp[i * per..(i + 1) * per], t, centers[i])).collect())
+        });
+        let cards = pick_layout(layouts, &mut tried)?;
+        Ok(Read { cards, tried, ms: crate::perf::ms_since(start) })
     }
 }
 
@@ -284,6 +316,51 @@ mod tests {
         let lp: Vec<f32> = p.iter().flatten().map(|v: &f32| v.ln()).collect();
         assert!(ctc(&lp, 3, 3, &[1, 2]) > ctc(&lp, 3, 3, &[2, 1]));
         assert!(ctc(&lp, 3, 3, &[1, 2]) > ctc(&lp, 3, 3, &[1]));
+    }
+
+    fn row(v: &[(&str, f32, f32)]) -> Vec<Slot> {
+        v.iter().map(|&(n, p, m)| Slot { name: n.into(), cx: 0.0, per_char: p, margin: m }).collect()
+    }
+
+    fn names(v: &Option<Vec<Slot>>) -> Vec<String> {
+        v.iter().flatten().map(|s| s.name.clone()).collect()
+    }
+
+    #[test]
+    fn margin_alone_needs_readable_text() {
+        // 12/12 01:31:25：4 張卡的畫面用 3 張排法讀成這樣，被當成讀到
+        assert!(layout_score(&row(&[("虹吸", -8.2, 34.0), ("能力值！", -5.1, 29.0), ("亮起來！", -7.2, 16.0)])).is_none());
+        // 真的卡名，靠 margin 過關（12/11 00:32:32）
+        assert!(layout_score(&row(&[("崛起", -0.2, 34.0), ("法術逬裂", -6.3, 28.0), ("死亡之舞", -0.1, 21.0)])).is_some());
+    }
+
+    #[test]
+    fn picks_four_cards_when_three_only_pass_by_margin() {
+        // 假設 3 張排法剛好每格都還在 -7 以內，靠 margin 過關：還是要試 4 張排法，挑分數高的
+        let three = row(&[("虹吸", -6.5, 30.0), ("大法師", -6.0, 14.0), ("炮灰", -6.8, 17.0)]);
+        let four = row(&[("虹吸", -0.0, 35.0), ("純粹 - 法師", -0.6, 30.0), ("雙響炮", -1.0, 30.0), ("巫妖思維", -0.0, 19.0)]);
+        let mut tried = vec![];
+        let got = pick_layout([Ok(three.clone()), Ok(four)].into_iter(), &mut tried).unwrap();
+        assert_eq!(names(&got), ["虹吸", "純粹 - 法師", "雙響炮", "巫妖思維"]);
+        assert_eq!(tried.len(), 3);
+    }
+
+    #[test]
+    fn clean_three_cards_skip_the_four_card_layout() {
+        let three = row(&[("豪豬", -0.2, 37.0), ("質變：稜鏡", -0.1, 30.0), ("暗夜潛行", -0.0, 41.0)]);
+        let mut tried = vec![];
+        let second = std::iter::once_with(|| -> anyhow::Result<Vec<Slot>> { panic!("不該跑 4 張排法") });
+        let got = pick_layout(std::iter::once(Ok(three)).chain(second), &mut tried).unwrap();
+        assert_eq!(names(&got), ["豪豬", "質變：稜鏡", "暗夜潛行"]);
+    }
+
+    #[test]
+    fn neither_layout_passes() {
+        let a = row(&[("巨人", -9.5, 2.0), ("幻象", -9.0, 2.0), ("巨人", -8.8, 2.0)]);
+        let b = row(&[("回春", -9.0, 1.0), ("巨人", -9.0, 1.0), ("刺刺", -9.0, 1.0), ("野火", -9.0, 1.0)]);
+        let mut tried = vec![];
+        assert!(pick_layout([Ok(a), Ok(b)].into_iter(), &mut tried).unwrap().is_none());
+        assert_eq!(tried[1].name, "幻象");
     }
 
     #[test]
